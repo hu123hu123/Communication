@@ -1,0 +1,317 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1100</width>
+    <height>760</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>QTCommunication 测试台</string>
+  </property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QHBoxLayout" name="rootLayout">
+    <property name="spacing">
+     <number>12</number>
+    </property>
+    <property name="leftMargin">
+     <number>12</number>
+    </property>
+    <property name="topMargin">
+     <number>12</number>
+    </property>
+    <property name="rightMargin">
+     <number>12</number>
+    </property>
+    <property name="bottomMargin">
+     <number>12</number>
+    </property>
+    <item>
+     <layout class="QVBoxLayout" name="leftColumn">
+      <property name="spacing">
+       <number>6</number>
+      </property>
+      <item>
+       <widget class="QTabWidget" name="tabs">
+        <property name="minimumSize">
+         <size>
+          <width>420</width>
+          <height>0</height>
+         </size>
+        </property>
+        <property name="documentMode">
+         <bool>true</bool>
+        </property>
+        <property name="currentIndex">
+         <number>0</number>
+        </property>
+        <widget class="QWidget" name="pageTcpClient">
+         <attribute name="title">
+          <string>TCP 客户端</string>
+         </attribute>
+         <layout class="QVBoxLayout" name="layoutTcpClient">
+          <property name="leftMargin">
+           <number>0</number>
+          </property>
+          <property name="topMargin">
+           <number>8</number>
+          </property>
+          <property name="rightMargin">
+           <number>0</number>
+          </property>
+          <property name="bottomMargin">
+           <number>0</number>
+          </property>
+          <item>
+           <widget class="TcpClientEditor" name="tcpClientEditor"/>
+          </item>
+         </layout>
+        </widget>
+        <widget class="QWidget" name="pageTcpServer">
+         <attribute name="title">
+          <string>TCP 服务端</string>
+         </attribute>
+         <layout class="QVBoxLayout" name="layoutTcpServer">
+          <property name="leftMargin">
+           <number>0</number>
+          </property>
+          <property name="topMargin">
+           <number>8</number>
+          </property>
+          <property name="rightMargin">
+           <number>0</number>
+          </property>
+          <property name="bottomMargin">
+           <number>0</number>
+          </property>
+          <item>
+           <widget class="TcpServerEditor" name="tcpServerEditor"/>
+          </item>
+         </layout>
+        </widget>
+        <widget class="QWidget" name="pageUdp">
+         <attribute name="title">
+          <string>UDP</string>
+         </attribute>
+         <layout class="QVBoxLayout" name="layoutUdp">
+          <property name="leftMargin">
+           <number>0</number>
+          </property>
+          <property name="topMargin">
+           <number>8</number>
+          </property>
+          <property name="rightMargin">
+           <number>0</number>
+          </property>
+          <property name="bottomMargin">
+           <number>0</number>
+          </property>
+          <item>
+           <widget class="UdpEditor" name="udpEditor"/>
+          </item>
+         </layout>
+        </widget>
+        <widget class="QWidget" name="pageSerial">
+         <attribute name="title">
+          <string>串口</string>
+         </attribute>
+         <layout class="QVBoxLayout" name="layoutSerial">
+          <property name="leftMargin">
+           <number>0</number>
+          </property>
+          <property name="topMargin">
+           <number>8</number>
+          </property>
+          <property name="rightMargin">
+           <number>0</number>
+          </property>
+          <property name="bottomMargin">
+           <number>0</number>
+          </property>
+          <item>
+           <widget class="SerialEditor" name="serialEditor"/>
+          </item>
+         </layout>
+        </widget>
+       </widget>
+      </item>
+      <item>
+       <spacer name="leftSpacer">
+        <property name="orientation">
+         <enum>Qt::Vertical</enum>
+        </property>
+        <property name="sizeHint" stdset="0">
+         <size>
+          <width>20</width>
+          <height>10</height>
+         </size>
+        </property>
+       </spacer>
+      </item>
+     </layout>
+    </item>
+    <item>
+     <layout class="QVBoxLayout" name="rightColumn">
+      <property name="spacing">
+       <number>8</number>
+      </property>
+      <item>
+       <widget class="QLabel" name="statusLabel">
+        <property name="text">
+         <string>未连接</string>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">font-weight:600;</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPlainTextEdit" name="logEdit">
+        <property name="readOnly">
+         <bool>true</bool>
+        </property>
+        <property name="lineWrapMode">
+         <enum>QPlainTextEdit::NoWrap</enum>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="sendRow">
+        <property name="spacing">
+         <number>8</number>
+        </property>
+        <item>
+         <widget class="QLineEdit" name="sendEdit">
+          <property name="placeholderText">
+           <string>要发送的内容，回车即发送（服务端模式下为广播给全部会话）</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QComboBox" name="codecCombo">
+          <property name="toolTip">
+           <string>发送编码与接收解码共用。自动 = 接收时先试 UTF-8、失败按 GB18030；
+发送时按所选编码转字节（HEX = 发送框按十六进制解析）。
+用 NetAssist 测中文时选 GB18030（NetAssist 默认 ANSI/GBK）。</string>
+          </property>
+          <item>
+           <property name="text">
+            <string>自动</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>UTF-8</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>GB18030</string>
+           </property>
+          </item>
+          <item>
+           <property name="text">
+            <string>HEX</string>
+           </property>
+          </item>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="sendButton">
+          <property name="text">
+           <string>发送</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <layout class="QHBoxLayout" name="actionRow">
+        <property name="spacing">
+         <number>8</number>
+        </property>
+        <item>
+         <widget class="QPushButton" name="connectButton">
+          <property name="text">
+           <string>连接</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="disconnectButton">
+          <property name="text">
+           <string>断开</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="loopbackButton">
+          <property name="text">
+           <string>启动本地回显</string>
+          </property>
+         </widget>
+        </item>
+
+        <item>
+         <spacer name="actionSpacer">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+          <property name="sizeHint" stdset="0">
+           <size>
+            <width>40</width>
+            <height>20</height>
+           </size>
+          </property>
+         </spacer>
+        </item>
+       </layout>
+      </item>
+      <item>
+       <widget class="QLabel" name="statsLabel">
+        <property name="text">
+         <string>—</string>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">color:#5F5E5A;</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </item>
+   </layout>
+  </widget>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>TcpClientEditor</class>
+   <extends>QWidget</extends>
+   <header>CommConfigEditors.h</header>
+   <container>0</container>
+  </customwidget>
+  <customwidget>
+   <class>TcpServerEditor</class>
+   <extends>QWidget</extends>
+   <header>CommConfigEditors.h</header>
+   <container>0</container>
+  </customwidget>
+  <customwidget>
+   <class>UdpEditor</class>
+   <extends>QWidget</extends>
+   <header>CommConfigEditors.h</header>
+   <container>0</container>
+  </customwidget>
+  <customwidget>
+   <class>SerialEditor</class>
+   <extends>QWidget</extends>
+   <header>CommConfigEditors.h</header>
+   <container>0</container>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>TcpClientEditor</class>
+ <widget class="QWidget" name="TcpClientEditor">
+  <property name="geometry">
+   <rect><x>0</x><y>0</y><width>420</width><height>470</height></rect>
+  </property>
+  <layout class="QFormLayout" name="formLayout">
+   <property name="labelAlignment">
+    <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+   </property>
+   <item row="0" column="0">
+    <widget class="QLabel" name="labelRemoteHost">
+     <property name="text"><string>远端地址</string></property>
+    </widget>
+   </item>
+   <item row="0" column="1">
+    <widget class="QLineEdit" name="hostEdit">
+     <property name="placeholderText"><string>192.168.1.10 或主机名</string></property>
+    </widget>
+   </item>
+   <item row="1" column="0">
+    <widget class="QLabel" name="labelRemotePort">
+     <property name="text"><string>远端端口</string></property>
+    </widget>
+   </item>
+   <item row="1" column="1">
+    <widget class="QSpinBox" name="portSpin">
+     <property name="maximum"><number>65535</number></property>
+     <property name="value"><number>502</number></property>
+    </widget>
+   </item>
+   <item row="2" column="0">
+    <widget class="QLabel" name="labelLocalHost">
+     <property name="text"><string>本地地址</string></property>
+    </widget>
+   </item>
+   <item row="2" column="1">
+    <widget class="QLineEdit" name="localHostEdit">
+     <property name="placeholderText"><string>留空由系统分配</string></property>
+    </widget>
+   </item>
+   <item row="3" column="0">
+    <widget class="QLabel" name="labelLocalPort">
+     <property name="text"><string>本地端口</string></property>
+    </widget>
+   </item>
+   <item row="3" column="1">
+    <widget class="QSpinBox" name="localPortSpin">
+     <property name="maximum"><number>65535</number></property>
+    </widget>
+   </item>
+   <item row="4" column="0">
+    <widget class="QLabel" name="labelTimeout">
+     <property name="text"><string>连接超时</string></property>
+    </widget>
+   </item>
+   <item row="4" column="1">
+    <widget class="QSpinBox" name="timeoutSpin">
+     <property name="suffix"><string> ms</string></property>
+     <property name="maximum"><number>600000</number></property>
+     <property name="singleStep"><number>500</number></property>
+     <property name="value"><number>3000</number></property>
+    </widget>
+   </item>
+   <item row="5" column="1">
+    <widget class="QCheckBox" name="noDelayCheck">
+     <property name="text"><string>启用 TCP_NODELAY</string></property>
+     <property name="checked"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item row="6" column="1">
+    <widget class="QCheckBox" name="keepAliveCheck">
+     <property name="text"><string>启用 KeepAlive</string></property>
+    </widget>
+   </item>
+   <item row="7" column="0" colspan="2">
+    <widget class="LinkOptionsEditor" name="optionsEditor"/>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>LinkOptionsEditor</class>
+   <extends>QGroupBox</extends>
+   <header>LinkOptionsEditor.h</header>
+   <container>0</container>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

@@ -1,0 +1,47 @@
+# 构建中间产物与产物目录
+#   temp/    中间文件（obj / moc / ui / 临时 lib）
+#   bin/     输出目录（exe / dll / lib），由构建生成
+temp/
+bin/
+
+# MSVC / VS
+.vs/
+*.user
+*.suo
+*.sdf
+*.opensdf
+*.VC.db
+*.VC.opendb
+*.aps
+*.obj
+*.ilk
+*.pdb
+*.exp
+*.lib
+*.log
+*.tlog
+*.idb
+*.lastbuildstate
+*.res
+*.tlh
+*.tli
+
+# Qt VS Tools 的 moc / uic / rcc 生成物（也会落到 temp\，此处兜底）
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+*.o
+
+# 可执行与库产物（按需保留，默认不入库）
+*.dll
+*.exe
+!third_party/**
+
+# 编辑器
+.vscode/
+.idea/
+.workbuddy/
+功能块接口编写规范---初版.pdf
+docs/internal
+third_party/

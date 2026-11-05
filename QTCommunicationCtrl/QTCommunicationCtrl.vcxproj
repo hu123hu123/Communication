@@ -1,0 +1,93 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8A1B0000-0000-4000-8000-000000000002}</ProjectGuid>
+    <RootNamespace>QTCommunicationCtrl</RootNamespace>
+    <ProjectName>QTCommunicationCtrl</ProjectName>
+    <Keyword>QtVS_v304</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <QtMsBuild Condition="'$(QtMsBuild)' == '' or !Exists('$(QtMsBuild)\qt.targets')">$(MSBuildProjectDirectory)\QtMsBuild</QtMsBuild>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="$(QtMsBuild)\qt_defaults.props" Condition="Exists('$(QtMsBuild)\qt_defaults.props')" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="QtSettings">
+    <QtInstall>5.14.2</QtInstall>
+    <QtModules>core;gui;widgets</QtModules>
+    <QtBuildConfig>release</QtBuildConfig>
+  </PropertyGroup>
+  <PropertyGroup>
+    <OutDir>$(SolutionDir)bin\</OutDir>
+    <IntDir>$(SolutionDir)temp\obj\$(ProjectName)\</IntDir>
+    <TargetName>QTCommunicationCtrl</TargetName>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(SolutionDir)Public\Include;$(SolutionDir)QTCommunication\include;$(MSBuildProjectDirectory);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>QTCOMMUNICATIONCTRL_LIBRARY;WIN32_LEAN_AND_MEAN;NOMINMAX;_WIN32_WINNT=0x0A00;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <Optimization>MaxSpeed</Optimization>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <ConformanceMode>true</ConformanceMode>
+    </ClCompile>
+    <!--
+      链接通信库的导入库：控件里有真实符号引用（comm::availableSerialPorts /
+      comm::validateConfig），因此 QTCommunicationCtrl.dll 的导入表里会出现
+      QTCommunication.dll —— 这是"页面必须依赖通信 dll"这条约束的落地处。
+      构建顺序由 .sln 的 ProjectDependencies 保证（Ctrl 依赖 Comm）。
+    -->
+    <Link>
+      <AdditionalLibraryDirectories>$(SolutionDir)bin;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>QTCommunication.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="CommConfigEditors.cpp" />
+    <ClCompile Include="LinkOptionsEditor.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <QtMoc Include="CommConfigEditors.h" />
+    <QtMoc Include="LinkOptionsEditor.h" />
+    <QtUic Include="FrameEditor.ui" />
+    <QtUic Include="LinkOptionsEditor.ui" />
+    <QtUic Include="QueueEditor.ui" />
+    <QtUic Include="ReconnectEditor.ui" />
+    <QtUic Include="SerialEditor.ui" />
+    <QtUic Include="TcpClientEditor.ui" />
+    <QtUic Include="TcpServerEditor.ui" />
+    <QtUic Include="UdpEditor.ui" />
+  </ItemGroup>
+  <ItemDefinitionGroup>
+    <PostBuildEvent>
+      <Command>if not exist "$(SolutionDir)Public\Include\QTCommunicationCtrl" mkdir "$(SolutionDir)Public\Include\QTCommunicationCtrl"
+if not exist "$(SolutionDir)Public\Lib" mkdir "$(SolutionDir)Public\Lib"
+if not exist "$(SolutionDir)Public\Bin" mkdir "$(SolutionDir)Public\Bin"
+xcopy "$(TargetPath)" "$(SolutionDir)Public\Bin\" /s /y
+xcopy "$(SolutionDir)bin\$(TargetName).lib" "$(SolutionDir)Public\Lib\" /s /y
+rem 只发布两个头：程序集不含任何组合控件，页面拼装由宿主自己做
+xcopy "$(MSBuildProjectDirectory)\CommConfigEditors.h" "$(SolutionDir)Public\Include\QTCommunicationCtrl\" /s /y
+xcopy "$(MSBuildProjectDirectory)\LinkOptionsEditor.h" "$(SolutionDir)Public\Include\QTCommunicationCtrl\" /s /y</Command>
+      <Message>复制 dll / lib / 头文件到 Public</Message>
+      <InBuild>true</InBuild>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Import Project="$(QtMsBuild)\qt.targets" Condition="Exists('$(QtMsBuild)\qt.targets')" />
+</Project>

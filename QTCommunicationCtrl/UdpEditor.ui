@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>UdpEditor</class>
+ <widget class="QWidget" name="UdpEditor">
+  <property name="geometry">
+   <rect><x>0</x><y>0</y><width>420</width><height>450</height></rect>
+  </property>
+  <layout class="QFormLayout" name="formLayout">
+   <property name="labelAlignment">
+    <set>Qt::AlignRight|Qt::AlignTrailing|Qt::AlignVCenter</set>
+   </property>
+   <item row="0" column="0">
+    <widget class="QLabel" name="labelBindHost">
+     <property name="text"><string>绑定地址</string></property>
+    </widget>
+   </item>
+   <item row="0" column="1">
+    <widget class="QLineEdit" name="bindHostEdit">
+     <property name="text"><string>0.0.0.0</string></property>
+    </widget>
+   </item>
+   <item row="1" column="0">
+    <widget class="QLabel" name="labelBindPort">
+     <property name="text"><string>绑定端口</string></property>
+    </widget>
+   </item>
+   <item row="1" column="1">
+    <widget class="QSpinBox" name="bindPortSpin">
+     <property name="maximum"><number>65535</number></property>
+    </widget>
+   </item>
+   <item row="2" column="0">
+    <widget class="QLabel" name="labelPeerHost">
+     <property name="text"><string>对端地址</string></property>
+    </widget>
+   </item>
+   <item row="2" column="1">
+    <widget class="QLineEdit" name="peerHostEdit">
+     <property name="placeholderText"><string>留空则须用 sendToEndpoint 发送</string></property>
+    </widget>
+   </item>
+   <item row="3" column="0">
+    <widget class="QLabel" name="labelPeerPort">
+     <property name="text"><string>对端端口</string></property>
+    </widget>
+   </item>
+   <item row="3" column="1">
+    <widget class="QSpinBox" name="peerPortSpin">
+     <property name="maximum"><number>65535</number></property>
+    </widget>
+   </item>
+   <item row="4" column="1">
+    <widget class="QCheckBox" name="broadcastCheck">
+     <property name="text"><string>允许广播</string></property>
+    </widget>
+   </item>
+   <item row="5" column="0">
+    <widget class="QLabel" name="labelMaxDatagram">
+     <property name="text"><string>最大报文</string></property>
+    </widget>
+   </item>
+   <item row="5" column="1">
+    <widget class="QSpinBox" name="maxDatagramSpin">
+     <property name="suffix"><string> 字节</string></property>
+     <property name="minimum"><number>1</number></property>
+     <property name="maximum"><number>65507</number></property>
+     <property name="value"><number>65507</number></property>
+    </widget>
+   </item>
+   <item row="6" column="0" colspan="2">
+    <widget class="LinkOptionsEditor" name="optionsEditor"/>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>LinkOptionsEditor</class>
+   <extends>QGroupBox</extends>
+   <header>LinkOptionsEditor.h</header>
+   <container>0</container>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

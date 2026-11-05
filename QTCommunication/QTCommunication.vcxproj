@@ -1,0 +1,107 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8A1B0000-0000-4000-8000-000000000001}</ProjectGuid>
+    <RootNamespace>QTCommunication</RootNamespace>
+    <ProjectName>QTCommunication</ProjectName>
+    <PlatformToolset>v143</PlatformToolset>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+
+  <PropertyGroup>
+    <OutDir>$(SolutionDir)bin\</OutDir>
+    <IntDir>$(SolutionDir)temp\obj\$(ProjectName)\</IntDir>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(SolutionDir)QTCommunication\include;$(SolutionDir)QTCommunication\src;$(SolutionDir)third_party\asio\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>QTCOMMUNICATION_EXPORTS;WIN32_LEAN_AND_MEAN;NOMINMAX;_WIN32_WINNT=0x0A00;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <SDLCheck>false</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>ws2_32.lib;mswsock.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <!--
+      生成后事件（项目属性 → 生成事件 → 生成后事件）：
+      输出目录就是 bin\，这里再用 xcopy 把 dll / lib / 头文件复制到 Public。
+    -->
+    <PostBuildEvent>
+      <Command>if not exist "$(SolutionDir)bin" mkdir "$(SolutionDir)bin"
+if not exist "$(SolutionDir)Public\Include" mkdir "$(SolutionDir)Public\Include"
+if not exist "$(SolutionDir)Public\Lib" mkdir "$(SolutionDir)Public\Lib"
+if not exist "$(SolutionDir)Public\Bin" mkdir "$(SolutionDir)Public\Bin"
+xcopy "$(SolutionDir)bin\$(ProjectName)$(TargetExt)" "$(SolutionDir)Public\Bin\" /s /y
+xcopy "$(SolutionDir)bin\$(ProjectName).lib" "$(SolutionDir)Public\Lib\" /s /y
+xcopy "$(SolutionDir)QTCommunication\include\QTCommunication\CommLink.h" "$(SolutionDir)Public\Include\QTCommunication\" /s /y
+rem 依赖包统一放 Public\Include：宿主用"源码内嵌"方式集成时需要 asio 头
+if not exist "$(SolutionDir)Public\Include\asio" mkdir "$(SolutionDir)Public\Include\asio"
+xcopy "$(SolutionDir)third_party\asio\include\asio.hpp" "$(SolutionDir)Public\Include\" /s /y
+xcopy "$(SolutionDir)third_party\asio\include\asio" "$(SolutionDir)Public\Include\asio\" /s /y /i</Command>
+      <Message>复制 dll / lib / 头文件 / 依赖包到 Public</Message>
+      <InBuild>true</InBuild>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ClCompile Include="src\LinkImpl.cpp" />
+    <ClCompile Include="src\CommRuntime.cpp" />
+    <ClCompile Include="src\CommConfig.cpp" />
+    <ClCompile Include="src\CoreConfig.cpp" />
+    <ClCompile Include="src\AsioRuntime.cpp" />
+    <ClCompile Include="src\ErrorMap.cpp" />
+    <ClCompile Include="src\FrameDecoder.cpp" />
+    <ClCompile Include="src\LinkCore.cpp" />
+    <ClCompile Include="src\TcpCore.cpp" />
+    <ClCompile Include="src\UdpCore.cpp" />
+    <ClCompile Include="src\SerialCore.cpp" />
+    <ClCompile Include="src\SerialEnum.cpp" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClInclude Include="include\QTCommunication\CommLink.h" />
+    <ClInclude Include="src\AsioPrefix.h" />
+    <ClInclude Include="src\AsioRuntime.h" />
+    <ClInclude Include="src\CoreConfig.h" />
+    <ClInclude Include="src\ErrorMap.h" />
+    <ClInclude Include="src\FrameDecoder.h" />
+    <ClInclude Include="src\LinkCore.h" />
+    <ClInclude Include="src\TcpCore.h" />
+    <ClInclude Include="src\UdpCore.h" />
+    <ClInclude Include="src\SerialCore.h" />
+  </ItemGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
