@@ -196,7 +196,7 @@ comm::parseLinkKind("kind=udp;bind=0.0.0.0:9001", kind, error);   // 只读 kind
 | 连接建立回调 | `setConnectHandler(fn)`（首次 `open()` 成功、以及**自动重连恢复**成功时各触发一次，带回本地端点） |
 | 会话接入回调 | `setSessionHandler(fn)`（仅 `ITcpServer`：每个客户端 accept 成功即触发，`peer.connectionId` 标识会话；客户端连上不发数据也能知道） |
 | 异常断开回调 | `setDisconnectHandler(fn)`（**仅**异常断开；主动 `close()` 与 `open()` 失败都不触发） |
-| 回调落地线程 | 默认库串行回调线程（免锁）；`dispatchCallbacks()` 宿主泵切到注册线程；`setDispatchHook(fn)`（GUI 事件循环） |
+| 回调落地线程 | 默认库串行回调线程（免锁）；`dispatchCallbacks()` **一次调用即一次泵**，回调落到调用它的那条线程（库不会自动泵；语义见 `docs/状态回调边界说明.md`）；`setDispatchHook(fn)`（GUI 事件循环） |
 | 排障 | `localEndpoint()` / `stats()` / `pendingSendBytes()` / `config()` |
 
 `TcpServer` 的发送有两种目标：
@@ -429,7 +429,7 @@ QTCommunicationTest.exe                   :: 图形界面（双击不弹控制�
 |---|---|
 | [`docs/Qt与MFC接入指南.md`](docs/Qt与MFC接入指南.md) | **接入入口**：集成方式、四种协议完整示例、Qt 页面调用示例、MFC 接入（页面需自行设计） |
 | [`docs/通信模块设计说明.md`](docs/通信模块设计说明.md) | 对外接口形态、内部分层、线程模型、发送/接收路径、分帧语义 |
-| [`docs/状态回调边界说明.md`](docs/状态回调边界说明.md) | 四类回调（数据 / 连接 / 会话 / 断开）、线程契约、上报白名单与不上报清单 |
+| [`docs/状态回调边界说明.md`](docs/状态回调边界说明.md) | 四类回调（数据 / 连接 / 会话 / 断开）、**回调落地线程三选一 + 泵/不泵选型对比**（泵在哪一行、谁算宿主线程、`-1` 的退出条件、误用清单）、上报白名单与不上报清单 |
 | [`docs/参数配置控件说明.md`](docs/参数配置控件说明.md) | Qt 配置页的 API、校验与部署依赖 |
 
 设计过程档案（`docs/internal/`，内部留存，不上传、不随交付）：

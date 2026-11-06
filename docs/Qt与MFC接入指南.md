@@ -93,7 +93,7 @@ void  clearDataHandler() noexcept;
 void  setConnectHandler(ConnectHandler);       // 连接建立（首次 open + 自动重连恢复）
 void  setDisconnectHandler(DisconnectHandler); // 异常断开（主动 close 不报）
 void  setDispatchHook(DispatchHook);           // 回调落地线程（GUI 事件循环）
-int   dispatchCallbacks(int timeoutMs, std::string& error);  // 用户泵模式
+int   dispatchCallbacks(int timeoutMs, std::string& error);  // 宿主泵：在调用线程上执行回调
 Endpoint localEndpoint() const;
 LinkStats stats() const;
 std::size_t pendingSendBytes() const noexcept;
@@ -138,6 +138,18 @@ link->setDispatchHook([this](std::function<void()> task) {
     // MFC：::PostMessage(m_hWnd, WM_COMM_CALLBACK, 0, (LPARAM)new std::function<void()>(std::move(task)));
 });
 ```
+
+> **回调落在哪条线程、泵在哪一行、谁算宿主线程、`dispatchCallbacks()` 返回 -1 的三种含义**，
+> 详见 `docs/状态回调边界说明.md` 第二节。要点：
+>
+> - **不泵也完全合法**。什么都不写，回调落在库的串行回调线程（`dispatchThreads` 默认 1，
+>   全局串行、多链路互不并发），代价是回调里不能直接碰界面，访问共享数据要自己加锁。
+> - `dispatchCallbacks()` 的**一次调用就是一次泵**，库不会替你自动泵；注册回调的线程只是
+>   "宿主线程"（有泵的资格），并不等于回调会落到这条线程上。
+> - 选型只看一条：回调里要不要碰只能在某条线程碰的对象。要 → 泵（GUI 首选 `setDispatchHook`）；
+>   不要 → 不泵。
+> - `close()` 会让阻塞中的泵立刻以 `NotOpen` 返回，而**断线不会让泵退出**（配了自动重连时
+>   泵继续空转等待恢复）。
 
 ---
 
