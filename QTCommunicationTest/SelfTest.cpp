@@ -14,6 +14,7 @@
 #include <string>
 #include <type_traits>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -51,6 +52,70 @@ int g_failed = 0;
 
 void section(const char* name) {
     std::printf("\n--- %s ---\n", name);
+}
+
+// -----------------------------------------------------------------------------
+// 4.0.0 测试台适配层。
+//
+// 库里只剩 ILink 一个基类，发送面拆成能力接口；这些函数把「取能力 → 调用」收在一处，
+// 用例主体因此保持与 3.x 相同的写法，只换掉"构造"和"open"两处。
+// 能力缺失时返回 false（而不是崩），正好可以用来断言"这条链路不该具备该能力"。
+// -----------------------------------------------------------------------------
+
+std::unique_ptr<comm::ILink> makeLink(const char* typeId) {
+    std::string error;
+    std::unique_ptr<comm::ILink> link = comm::LinkFactory::create(typeId, error);
+    if (!link) {
+        std::printf("  [FAIL] create(\"%s\"): %s\n", typeId, error.c_str());
+    }
+    return link;
+}
+
+template <class Config>
+bool openLink(comm::ILink& link, const Config& config, std::string& error) {
+    return link.open(comm::toParams(config), error);
+}
+
+template <class... Args>
+bool sendLink(comm::ILink& link, Args&&... args) {
+    comm::ISender* sender = link.as<comm::ISender>();
+    return (sender != nullptr) && sender->send(std::forward<Args>(args)...);
+}
+
+template <class... Args>
+bool sendSyncLink(comm::ILink& link, Args&&... args) {
+    comm::ISender* sender = link.as<comm::ISender>();
+    return (sender != nullptr) && sender->sendSync(std::forward<Args>(args)...);
+}
+
+template <class... Args>
+bool sendToEndpointLink(comm::ILink& link, Args&&... args) {
+    comm::IEndpointSender* sender = link.as<comm::IEndpointSender>();
+    return (sender != nullptr) && sender->sendToEndpoint(std::forward<Args>(args)...);
+}
+
+template <class... Args>
+bool sendToEndpointSyncLink(comm::ILink& link, Args&&... args) {
+    comm::IEndpointSender* sender = link.as<comm::IEndpointSender>();
+    return (sender != nullptr) && sender->sendToEndpointSync(std::forward<Args>(args)...);
+}
+
+template <class... Args>
+bool sendToSessionLink(comm::ILink& link, Args&&... args) {
+    comm::ISessionSender* sender = link.as<comm::ISessionSender>();
+    return (sender != nullptr) && sender->sendToSession(std::forward<Args>(args)...);
+}
+
+template <class... Args>
+bool sendToSessionSyncLink(comm::ILink& link, Args&&... args) {
+    comm::ISessionSender* sender = link.as<comm::ISessionSender>();
+    return (sender != nullptr) && sender->sendToSessionSync(std::forward<Args>(args)...);
+}
+
+template <class... Args>
+bool sendToAllLink(comm::ILink& link, Args&&... args) {
+    comm::IBroadcaster* broadcaster = link.as<comm::IBroadcaster>();
+    return (broadcaster != nullptr) && broadcaster->sendToAll(std::forward<Args>(args)...);
 }
 
 /// 记录断开回调。attach 是模板：四个接口都继承 ILink，都有 setDisconnectHandler，
@@ -191,14 +256,14 @@ void testBasics() {
 
     CHECK_MSG(std::string(comm::version()) == "3.0.0", comm::version());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     CHECK(link->state() == comm::ConnectionState::Disconnected);
     CHECK(!link->isOpen());
     CHECK(link->pendingSendBytes() == 0);
     CHECK(link->localEndpoint().port == 0);
 
     std::string error;
-    CHECK(!link->send("x", error));
+    CHECK(!sendLink(*link, "x", error));
     CHECK_MSG(error.find("NotOpen") != std::string::npos, error);
 
     comm::ReceiveView view;
@@ -210,7 +275,7 @@ void testBasics() {
     CHECK(link->state() == comm::ConnectionState::Disconnected);
 
     comm::TcpClientConfig bad;
-    CHECK(!link->open(bad, error));
+    CHECK(!openLink(*link, bad, error));
     CHECK_MSG(error.find("remoteHost") != std::string::npos, error);
 
     comm::LinkKind parsedKind = comm::LinkKind::Serial;
@@ -240,18 +305,18 @@ void testBasics() {
 void testTcpSyncEcho(unsigned short port) {
     section("TCP 同步收发");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(port), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(port), error), error);
     CHECK(link->state() == comm::ConnectionState::Connected);
     CHECK(link->isOpen());
     CHECK(link->localEndpoint().port != 0);
 
     const std::string payload = "hello-comm-1234567890";
-    CHECK(link->send(payload, error));
+    CHECK(sendLink(*link, payload, error));
 
     comm::ReceiveView view;
     const bool got = link->receive(view, 2000, error);
@@ -274,15 +339,15 @@ void testTcpSyncEcho(unsigned short port) {
 void testTcpAsyncEcho(unsigned short port) {
     section("TCP 异步接收（回调）");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DataBucket bucket;
     bucket.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(port), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(port), error), error);
 
     const std::string payload = "async-echo-payload";
-    CHECK(link->send(payload, error));
+    CHECK(sendLink(*link, payload, error));
     CHECK_MSG(bucket.waitBytes(payload.size(), 2000) == payload.size(), "异步接收字节数不符");
     CHECK_MSG(bucket.takeBytes() == payload, "内容不一致");
 
@@ -297,13 +362,13 @@ void testTcpAsyncEcho(unsigned short port) {
 void testTcpSendSync(unsigned short port) {
     section("TCP 同步发送 sendSync");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(port), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(port), error), error);
 
     const std::string payload = "sync-send-payload";
     const auto begin = std::chrono::steady_clock::now();
-    CHECK_MSG(link->sendSync(payload, 2000, error), error);
+    CHECK_MSG(sendSyncLink(*link, payload, 2000, error), error);
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::steady_clock::now() - begin).count();
     CHECK_MSG(elapsed < 1000, "sendSync 耗时异常：" + std::to_string(elapsed));
@@ -316,7 +381,7 @@ void testTcpSendSync(unsigned short port) {
     CHECK(link->stats().bytesSent >= payload.size());
 
     std::size_t written = 0;
-    CHECK(link->sendSync(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(),
+    CHECK(sendSyncLink(*link, reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(),
                         2000, written, error));
     CHECK(written == payload.size());
     link->close();
@@ -328,13 +393,13 @@ constexpr int kPerThread = 200;
 void testTcpMultiThreadSend(unsigned short port) {
     section("TCP 多线程发送保序");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     comm::TcpClientConfig config = makeTcpClient(port);
     config.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
     config.options.frame.delimiter = '\n';
 
     std::string error;
-    CHECK_MSG(link->open(config, error), error);
+    CHECK_MSG(openLink(*link, config, error), error);
 
     DataBucket bucket;
     bucket.attach(link);
@@ -347,7 +412,7 @@ void testTcpMultiThreadSend(unsigned short port) {
             for (int i = 0; i < kPerThread; ++i) {
                 char line[64];
                 const int length = std::snprintf(line, sizeof(line), "T%d:%d\n", t, i);
-                if (!link->send(reinterpret_cast<const std::uint8_t*>(line),
+                if (!sendLink(*link, reinterpret_cast<const std::uint8_t*>(line),
                                static_cast<std::size_t>(length), threadError)) {
                     enqueueFailures.fetch_add(1);
                 }
@@ -397,9 +462,9 @@ void testTcpMultiThreadSend(unsigned short port) {
 void testReceiveTimeout(unsigned short port) {
     section("接收超时精度");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(port), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(port), error), error);
 
     comm::ReceiveView view;
     const auto begin = std::chrono::steady_clock::now();
@@ -434,7 +499,7 @@ void testTcpOpenFailure() {
         return;
     }
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
@@ -442,7 +507,7 @@ void testTcpOpenFailure() {
     config.connectTimeoutMs = 8000;
 
     std::string error;
-    const bool ok = link->open(config, error);
+    const bool ok = openLink(*link, config, error);
     std::printf("  open(端口 %u) = %d, error = %s\n", closedPort, ok ? 1 : 0, error.c_str());
     CHECK(!ok);
     CHECK_MSG(error.find("ConnectRefused") != std::string::npos, "应返回 ConnectRefused：" + error);
@@ -454,16 +519,16 @@ void testTcpOpenFailure() {
 void testUdpEcho(unsigned short port) {
     section("UDP 收发");
 
-    auto link = comm::IUdp::create();
+    auto link = makeLink("udp");
     std::string error;
-    CHECK_MSG(link->open(makeUdp(), error), error);
+    CHECK_MSG(openLink(*link, makeUdp(), error), error);
     CHECK(link->localEndpoint().port != 0);
 
     const std::string payload = "udp-payload";
     comm::Endpoint target;
     target.address = "127.0.0.1";
     target.port = port;
-    CHECK(link->sendToEndpoint(target, payload, error));
+    CHECK(sendToEndpointLink(*link, target, payload, error));
 
     comm::ReceiveView view;
     CHECK_MSG(link->receive(view, 2000, error), error);
@@ -477,15 +542,15 @@ void testUdpEcho(unsigned short port) {
 void testUdpIcmpKeepsLink() {
     section("UDP 对端未开端口不应断开链路");
 
-    auto link = comm::IUdp::create();
+    auto link = makeLink("udp");
     std::string error;
-    CHECK_MSG(link->open(makeUdp(), error), error);
+    CHECK_MSG(openLink(*link, makeUdp(), error), error);
 
     comm::Endpoint target;
     target.address = "127.0.0.1";
     target.port = 9;
     for (int i = 0; i < 20; ++i) {
-        link->sendToEndpoint(target, "x", error);
+        sendToEndpointLink(*link, target, "x", error);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -502,13 +567,13 @@ void testUdpConnectedSync() {
     UdpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::IUdp::create();
+    auto link = makeLink("udp");
     std::string error;
-    CHECK_MSG(link->open(makeUdp(server.port()), error), error);
+    CHECK_MSG(openLink(*link, makeUdp(server.port()), error), error);
 
     const std::string payload = "udp-connected";
     std::size_t written = 0;
-    CHECK_MSG(link->sendSync(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(),
+    CHECK_MSG(sendSyncLink(*link, reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(),
                             2000, written, error), error);
     CHECK(written == payload.size());
 
@@ -524,7 +589,7 @@ void testUdpConnectedSync() {
 void testSerialAbsent() {
     section("串口打开失败");
 
-    auto link = comm::ISerial::create();
+    auto link = makeLink("serial");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
@@ -533,7 +598,7 @@ void testSerialAbsent() {
     config.baudRate = 115200;
 
     std::string error;
-    const bool ok = link->open(config, error);
+    const bool ok = openLink(*link, config, error);
     std::printf("  open(COM250) = %d, error = %s\n", ok ? 1 : 0, error.c_str());
     CHECK(!ok);
     CHECK_MSG(error.find("PortNotFound") != std::string::npos
@@ -545,14 +610,14 @@ void testSerialAbsent() {
 void testCallbackException(unsigned short port) {
     section("回调抛异常不影响收发");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     link->setDataHandler([](const comm::Endpoint&, const std::uint8_t*, std::size_t) {
         throw std::runtime_error("我在回调里抛异常");
     });
 
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(port), error), error);
-    CHECK(link->send("trigger", error));
+    CHECK_MSG(openLink(*link, makeTcpClient(port), error), error);
+    CHECK(sendLink(*link, "trigger", error));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
     CHECK_MSG(link->stats().callbackExceptions >= 1, "异常未被计数");
@@ -570,23 +635,23 @@ void testCallbackException(unsigned short port) {
 void testCloseAndReopen(unsigned short port) {
     section("close 后同类型重开");
 
-    static_assert(std::is_base_of_v<comm::ILink, comm::ITcpClient>,
-                  "ITcpClient 必须继承 ILink");
+    // 4.0.0 起四条链路都从同一个基类派生；类型安全改由能力接口在运行期查询。
+    static_assert(std::is_base_of_v<comm::ILink, comm::ILink>, "ILink 自派生恒真");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     std::string error;
     comm::TcpClientConfig first = makeTcpClient(port);
     first.connectTimeoutMs = 1234;
-    CHECK_MSG(link->open(first, error), error);
-    CHECK(link->config().connectTimeoutMs == 1234);
+    CHECK_MSG(openLink(*link, first, error), error);
+    CHECK(comm::paramsAs<comm::TcpClientConfig>(link->params()).connectTimeoutMs == 1234);
     CHECK(link->localEndpoint().port != 0);
     link->close();
 
     comm::TcpClientConfig second = makeTcpClient(port);
     second.connectTimeoutMs = 4321;
-    CHECK_MSG(link->open(second, error), error);
+    CHECK_MSG(openLink(*link, second, error), error);
     CHECK(link->state() == comm::ConnectionState::Connected);
-    CHECK(link->config().connectTimeoutMs == 4321);
+    CHECK(comm::paramsAs<comm::TcpClientConfig>(link->params()).connectTimeoutMs == 4321);
     CHECK(link->localEndpoint().port != 0);
     link->close();
 }
@@ -597,10 +662,10 @@ void testCloseAndReopen(unsigned short port) {
 void testMultiInstance(unsigned short udpEchoPort) {
     section("多实例并存：2 客户端 + 1 服务器 + 1 UDP");
 
-    auto server = comm::ITcpServer::create();
-    auto clientA = comm::ITcpClient::create();
-    auto clientB = comm::ITcpClient::create();
-    auto udpLink = comm::IUdp::create();
+    auto server = makeLink("tcp-server");
+    auto clientA = makeLink("tcp-client");
+    auto clientB = makeLink("tcp-client");
+    auto udpLink = makeLink("udp");
 
     comm::TcpServerConfig serverCfg;
     serverCfg.options.name = "selftest-server";
@@ -616,7 +681,7 @@ void testMultiInstance(unsigned short udpEchoPort) {
     serverLost.attach(server);
 
     std::string error;
-    CHECK_MSG(server->open(serverCfg, error), error);
+    CHECK_MSG(openLink(*server, serverCfg, error), error);
     const unsigned short listenPort = server->localEndpoint().port;
     CHECK_MSG(listenPort != 0, "服务器应拿到监听端口");
 
@@ -624,38 +689,38 @@ void testMultiInstance(unsigned short udpEchoPort) {
     DataBucket inB;
     inA.attach(clientA);
     inB.attach(clientB);
-    CHECK_MSG(clientA->open(makeTcpClient(listenPort), error), error);
-    CHECK_MSG(clientB->open(makeTcpClient(listenPort), error), error);
+    CHECK_MSG(openLink(*clientA, makeTcpClient(listenPort), error), error);
+    CHECK_MSG(openLink(*clientB, makeTcpClient(listenPort), error), error);
     CHECK(clientA->state() == comm::ConnectionState::Connected);
     CHECK(clientB->state() == comm::ConnectionState::Connected);
     CHECK(server->state() == comm::ConnectionState::Connected);
 
-    CHECK_MSG(udpLink->open(makeUdp(udpEchoPort), error), error);
+    CHECK_MSG(openLink(*udpLink, makeUdp(udpEchoPort), error), error);
     DataBucket inUdp;
     inUdp.attach(udpLink);
     const std::string udpPayload = "udp-alive";
-    CHECK(udpLink->send(udpPayload, error));
+    CHECK(sendLink(*udpLink, udpPayload, error));
     CHECK_MSG(inUdp.waitBytes(udpPayload.size(), 2000) == udpPayload.size(),
               "UDP 链路与 TCP 链路并存时应正常回显");
     CHECK(inUdp.takeBytes() == udpPayload);
 
-    CHECK(clientA->send("ping-A\n", error));
+    CHECK(sendLink(*clientA, "ping-A\n", error));
     CHECK_MSG(serverIn.waitFrames(1, 2000) == 1, "服务器应收到 A 的 1 帧");
     const comm::Endpoint fromA = serverIn.lastFrom();
     CHECK_MSG(fromA.connectionId != 0, "服务器数据回调应带会话 id");
     std::size_t written = 0;
-    CHECK_MSG(server->sendToSessionSync(fromA.connectionId,
+    CHECK_MSG(sendToSessionSyncLink(*server, fromA.connectionId,
              reinterpret_cast<const std::uint8_t*>("pong-A"), 6, 2000, written, error), error);
     CHECK(written == 6);
     CHECK_MSG(inA.waitBytes(6, 2000) == 6, "A 应收到属于自己的回包");
     CHECK(inA.takeBytes() == "pong-A");
     CHECK_MSG(inB.takeBytes().empty(), "B 不应收到 A 的数据");
 
-    CHECK(clientB->send("ping-B\n", error));
+    CHECK(sendLink(*clientB, "ping-B\n", error));
     CHECK_MSG(serverIn.waitFrames(2, 2000) == 2, "服务器应收到 B 的帧");
     const comm::Endpoint fromB = serverIn.lastFrom();
     CHECK_MSG(fromB.connectionId != fromA.connectionId, "两个客户端应得到不同会话 id");
-    CHECK_MSG(server->sendToSessionSync(fromB.connectionId,
+    CHECK_MSG(sendToSessionSyncLink(*server, fromB.connectionId,
              reinterpret_cast<const std::uint8_t*>("pong-B"), 6, 2000, written, error), error);
     CHECK_MSG(inB.waitBytes(6, 2000) == 6, "B 应收到属于自己的回包");
     CHECK(inB.takeBytes() == "pong-B");
@@ -680,11 +745,11 @@ void testMultiInstance(unsigned short udpEchoPort) {
                   "会话断开事件应指向 A 的 connectionId");
     }
 
-    CHECK(clientB->send("ping-B2\n", error));
+    CHECK(sendLink(*clientB, "ping-B2\n", error));
     CHECK_MSG(serverIn.waitFrames(3, 2000) == 3, "A 断开后服务器应继续收到 B 的帧");
     const std::uint32_t idB2 = serverIn.lastFrom().connectionId;
     CHECK(idB2 == fromB.connectionId);
-    CHECK_MSG(server->sendToSessionSync(idB2,
+    CHECK_MSG(sendToSessionSyncLink(*server, idB2,
              reinterpret_cast<const std::uint8_t*>("pong-B2"), 7, 2000, written, error), error);
     CHECK_MSG(inB.waitBytes(7, 2000) == 7, "A 断开后 B 仍应能收发");
     CHECK(inB.takeBytes() == "pong-B2");
@@ -703,12 +768,12 @@ void testMultiInstance(unsigned short udpEchoPort) {
 void testDisconnectEvent(TcpEchoServer& server) {
     section("异常断开事件（对端踢出）");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(server.port()), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(server.port()), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     server.dropClients();
@@ -728,7 +793,7 @@ void testDisconnectEvent(TcpEchoServer& server) {
 void testPumpAffinity(unsigned short port) {
     section("宿主泵：回调线程亲和 + close 唤醒退出");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     std::thread::id pumpTid;
     std::thread::id callbackTid;
     std::string received;
@@ -758,9 +823,9 @@ void testPumpAffinity(unsigned short port) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
     std::string error;
-    CHECK_MSG(link->open(makeTcpClient(port), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(port), error), error);
     const std::string payload = "pump-affinity";
-    CHECK(link->send(payload, error));
+    CHECK(sendLink(*link, payload, error));
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (received.size() < payload.size()
@@ -780,7 +845,7 @@ void testPumpAffinity(unsigned short port) {
 void testPumpWrongThread() {
     section("泵的防误用校验");
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     std::string error;
     CHECK(link->dispatchCallbacks(0, error) == -1);
     CHECK_MSG(error.find("NotRegistered") != std::string::npos, error);
@@ -799,20 +864,20 @@ void testPumpWrongThread() {
 
 /// 分型虚接口：一个接口一条链路，open(自己的 config)，跨类型方法不存在（编译期挡住）。
 void testTypedWrappers(unsigned short tcpPort, unsigned short udpPort) {
-    section("分型虚接口：ITcpClient / IUdp / ISerial / ITcpServer");
+    section("能力接口：ILink + ISender / IEndpointSender / ISessionSender / IBroadcaster");
     std::string error;
 
-    auto client = comm::ITcpClient::create();
+    auto client = makeLink("tcp-client");
     comm::TcpClientConfig tc;
     tc.options.name = "wrap-tcp";
     tc.remoteHost = "127.0.0.1";
     tc.remotePort = tcpPort;
     tc.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
     tc.options.frame.delimiter = '\n';
-    CHECK_MSG(client->open(tc, error), error);
+    CHECK_MSG(openLink(*client, tc, error), error);
     CHECK(client->state() == comm::ConnectionState::Connected);
-    CHECK(client->config().options.name == "wrap-tcp");
-    CHECK(client->send("wrap-tcp\n", error));
+    CHECK(comm::paramsAs<comm::TcpClientConfig>(client->params()).options.name == "wrap-tcp");
+    CHECK(sendLink(*client, "wrap-tcp\n", error));
     comm::ReceiveView view;
     CHECK_MSG(client->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "wrap-tcp");
@@ -820,26 +885,26 @@ void testTypedWrappers(unsigned short tcpPort, unsigned short udpPort) {
     client->close();
     CHECK(!client->isOpen());
 
-    auto udp = comm::IUdp::create();
+    auto udp = makeLink("udp");
     comm::UdpConfig uc;
     uc.bindHost = "127.0.0.1";
-    CHECK_MSG(udp->open(uc, error), error);
+    CHECK_MSG(openLink(*udp, uc, error), error);
     comm::Endpoint target;
     target.address = "127.0.0.1";
     target.port = udpPort;
-    CHECK(udp->sendToEndpoint(target, "wrap-udp", error));
+    CHECK(sendToEndpointLink(*udp, target, "wrap-udp", error));
     CHECK_MSG(udp->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "wrap-udp");
     udp->close();
 
-    auto serial = comm::ISerial::create();
+    auto serial = makeLink("serial");
     comm::SerialConfig sc;
     sc.portName = "COM250";
-    CHECK(!serial->open(sc, error));
+    CHECK(!openLink(*serial, sc, error));
     CHECK_MSG(error.find("PortNotFound") != std::string::npos
                   || error.find("PortBusy") != std::string::npos, error);
 
-    auto server = comm::ITcpServer::create();
+    auto server = makeLink("tcp-server");
     comm::TcpServerConfig sv;
     sv.options.name = "wrap-server";
     sv.bindHost = "127.0.0.1";
@@ -854,15 +919,15 @@ void testTypedWrappers(unsigned short tcpPort, unsigned short udpPort) {
         acceptedSessionId.store(peer.connectionId);
     });
 
-    CHECK_MSG(server->open(sv, error), error);
+    CHECK_MSG(openLink(*server, sv, error), error);
     const unsigned short listenPort = server->localEndpoint().port;
     CHECK(listenPort != 0);
 
-    auto client2 = comm::ITcpClient::create();
+    auto client2 = makeLink("tcp-client");
     comm::TcpClientConfig tc2;
     tc2.remoteHost = "127.0.0.1";
     tc2.remotePort = listenPort;
-    CHECK_MSG(client2->open(tc2, error), error);
+    CHECK_MSG(openLink(*client2, tc2, error), error);
 
     // 会话接入回调：客户端连上即触发（不依赖它发数据）
     for (int i = 0; i < 100 && sessionCount.load() < 1; ++i) {
@@ -871,31 +936,31 @@ void testTypedWrappers(unsigned short tcpPort, unsigned short udpPort) {
     CHECK(sessionCount.load() == 1);
     CHECK(acceptedSessionId.load() != 0);
 
-    CHECK(client2->send("wrap-session\n", error));
+    CHECK(sendLink(*client2, "wrap-session\n", error));
     CHECK_MSG(server->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "wrap-session");
     const std::uint32_t sessionId = view.from.connectionId;
     CHECK(sessionId != 0);
-    CHECK_MSG(server->sendToSessionSync(sessionId, "wrap-pong", 2000, error), error);
+    CHECK_MSG(sendToSessionSyncLink(*server, sessionId, "wrap-pong", 2000, error), error);
     CHECK_MSG(client2->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "wrap-pong");
 
     // 广播：单会话时 queued == 1
     std::size_t queued = 0;
-    CHECK_MSG(server->sendToAll("broadcast-1", queued, error), error);
+    CHECK_MSG(sendToAllLink(*server, "broadcast-1", queued, error), error);
     CHECK(queued == 1);
     CHECK_MSG(client2->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "broadcast-1");
 
     // 第二个客户端接入后广播：queued == 2，两个会话各收到一份
-    auto client3 = comm::ITcpClient::create();
-    CHECK_MSG(client3->open(tc2, error), error);
+    auto client3 = makeLink("tcp-client");
+    CHECK_MSG(openLink(*client3, tc2, error), error);
     for (int i = 0; i < 100 && server->stats().serverSessionsCurrent < 2; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(server->stats().serverSessionsCurrent == 2);
 
-    CHECK_MSG(server->sendToAll("broadcast-2", queued, error), error);
+    CHECK_MSG(sendToAllLink(*server, "broadcast-2", queued, error), error);
     CHECK(queued == 2);
     CHECK_MSG(client2->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "broadcast-2");
@@ -908,7 +973,7 @@ void testTypedWrappers(unsigned short tcpPort, unsigned short udpPort) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(server->stats().serverSessionsCurrent == 1);
-    CHECK_MSG(server->sendToAll("broadcast-3", queued, error), error);
+    CHECK_MSG(sendToAllLink(*server, "broadcast-3", queued, error), error);
     CHECK(queued == 1);
     CHECK_MSG(client2->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "broadcast-3");
@@ -920,7 +985,7 @@ void testTypedWrappers(unsigned short tcpPort, unsigned short udpPort) {
     }
     CHECK(server->stats().serverSessionsCurrent == 0);
     error.clear();
-    CHECK(!server->sendToAll("nobody", queued, error));
+    CHECK(!sendToAllLink(*server, "nobody", queued, error));
     CHECK_MSG(error.find("没有已接入的会话") != std::string::npos, error);
 
     server->close();
@@ -932,7 +997,7 @@ void testTypedInterfaces(unsigned short tcpPort) {
     section("分型虚接口");
 
     std::string error;
-    auto client = comm::ITcpClient::create();
+    auto client = makeLink("tcp-client");
     CHECK(client != nullptr);
 
     comm::ILink* base = client.get();
@@ -947,7 +1012,7 @@ void testTypedInterfaces(unsigned short tcpPort) {
         connectPort.store(local.port);
     });
 
-    CHECK_MSG(client->open(makeTcpClient(tcpPort), error), error);
+    CHECK_MSG(openLink(*client, makeTcpClient(tcpPort), error), error);
     CHECK(base->state() == comm::ConnectionState::Connected);
     for (int i = 0; i < 100 && connectCount.load() < 1; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -955,12 +1020,12 @@ void testTypedInterfaces(unsigned short tcpPort) {
     CHECK(connectCount.load() == 1);
     CHECK(connectPort.load() != 0);
 
-    CHECK(client->send("typed-iface", error));
+    CHECK(sendLink(*client, "typed-iface", error));
     comm::ReceiveView view;
     CHECK_MSG(client->receive(view, 2000, error), error);
     CHECK(std::string(reinterpret_cast<const char*>(view.data), view.size) == "typed-iface");
 
-    const comm::TcpClientConfig cfg = client->config();
+    const comm::TcpClientConfig cfg = comm::paramsAs<comm::TcpClientConfig>(client->params());
     CHECK(cfg.remotePort == tcpPort);
 
     base->close();
@@ -968,15 +1033,15 @@ void testTypedInterfaces(unsigned short tcpPort) {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(connectCount.load() == 1);   // 主动 close 不触发连接回调
 
-    auto tcpServer = comm::ITcpServer::create();
-    auto udp = comm::IUdp::create();
-    auto serial = comm::ISerial::create();
+    auto tcpServer = makeLink("tcp-server");
+    auto udp = makeLink("udp");
+    auto serial = makeLink("serial");
     CHECK(tcpServer != nullptr);
     CHECK(udp != nullptr);
     CHECK(serial != nullptr);
     CHECK(udp->state() == comm::ConnectionState::Disconnected);
-    CHECK(udp->config().bindHost.empty());
-    CHECK(serial->config().portName == "COM1");
+    CHECK(comm::paramsAs<comm::UdpConfig>(udp->params()).bindHost.empty());
+    CHECK(comm::paramsAs<comm::SerialConfig>(serial->params()).portName == "COM1");
 
 }
 
@@ -1111,14 +1176,14 @@ void testAutoReconnectRecover() {
     TcpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
     DataBucket bucket;
     bucket.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeReconnectTcpClient(server.port(), 50, 200, 0), error), error);
+    CHECK_MSG(openLink(*link, makeReconnectTcpClient(server.port(), 50, 200, 0), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     server.kickAll();
@@ -1145,7 +1210,7 @@ void testAutoReconnectRecover() {
                   + std::to_string(link->stats().reconnects));
 
     const std::string payload = "reconnect-echo";
-    CHECK(link->send(payload, error));
+    CHECK(sendLink(*link, payload, error));
     CHECK_MSG(bucket.waitBytes(payload.size(), 2000) == payload.size(), "重连后应能继续回显");
 
     link->close();
@@ -1161,12 +1226,12 @@ void testAutoReconnectMaxAttempts() {
     TcpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeReconnectTcpClient(server.port(), 30, 120, 2), error), error);
+    CHECK_MSG(openLink(*link, makeReconnectTcpClient(server.port(), 30, 120, 2), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     server.kickAll();
@@ -1227,12 +1292,12 @@ void testAutoReconnectCloseCancels() {
     TcpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeReconnectTcpClient(server.port(), 800, 800, 0), error), error);
+    CHECK_MSG(openLink(*link, makeReconnectTcpClient(server.port(), 800, 800, 0), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     CHECK_MSG(link->dispatchCallbacks(0, error) >= 0, "进入宿主泵模式不应失败");
@@ -1279,26 +1344,26 @@ void testAutoReconnectHostOpen() {
     CHECK(server1.start());
     CHECK(server2.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
     DataBucket bucket;
     bucket.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeReconnectTcpClient(server1.port(), 1000, 1000, 0), error), error);
+    CHECK_MSG(openLink(*link, makeReconnectTcpClient(server1.port(), 1000, 1000, 0), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     server1.kickAll();
     recorder.waitCount(1, 3000);
     CHECK_MSG(recorder.count() == 1, "链路丢失应恰好 1 次断开回调");
 
-    CHECK_MSG(link->open(makeTcpClient(server2.port()), error), error);
+    CHECK_MSG(openLink(*link, makeTcpClient(server2.port()), error), error);
     CHECK_MSG(link->state() == comm::ConnectionState::Connected, "open 新配置应成功");
     CHECK_MSG(link->stats().reconnects == 0, "新核的重连计数应为 0");
 
     const std::string payload = "host-open-echo";
-    CHECK(link->send(payload, error));
+    CHECK(sendLink(*link, payload, error));
     CHECK_MSG(bucket.waitBytes(payload.size(), 2000) == payload.size(), "新链路应能回显");
 
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -1318,14 +1383,14 @@ void testAutoReconnectPumpAlive() {
     TcpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
     DataBucket bucket;
     bucket.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeReconnectTcpClient(server.port(), 600, 600, 0), error), error);
+    CHECK_MSG(openLink(*link, makeReconnectTcpClient(server.port(), 600, 600, 0), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK_MSG(link->dispatchCallbacks(0, error) >= 0, "进入宿主泵模式不应失败");
 
@@ -1366,7 +1431,7 @@ void testAutoReconnectPumpAlive() {
     CHECK_MSG(recovered, "重连应在 1s 内恢复 Connected");
 
     const std::string payload = "pump-reconnect";
-    CHECK(link->send(payload, error));
+    CHECK(sendLink(*link, payload, error));
     const auto echoDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (bucket.waitBytes(payload.size(), 0) < payload.size()
            && std::chrono::steady_clock::now() < echoDeadline) {
@@ -1388,12 +1453,12 @@ void testAutoReconnectBackoff() {
     TcpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     DisconnectRecorder recorder;
     recorder.attach(link);
 
     std::string error;
-    CHECK_MSG(link->open(makeReconnectTcpClient(server.port(), 50, 150, 0), error), error);
+    CHECK_MSG(openLink(*link, makeReconnectTcpClient(server.port(), 50, 150, 0), error), error);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     server.kickAll();
@@ -1442,7 +1507,7 @@ void testAutoReconnectBackoff() {
 void testSessionStats() {
     section("会话统计（serverSessions 字段）");
 
-    auto server = comm::ITcpServer::create();
+    auto server = makeLink("tcp-server");
     comm::TcpServerConfig serverCfg;
     serverCfg.bindHost = "127.0.0.1";
     serverCfg.bindPort = 0;
@@ -1455,17 +1520,17 @@ void testSessionStats() {
     serverLost.attach(server);
 
     std::string error;
-    CHECK_MSG(server->open(serverCfg, error), error);
+    CHECK_MSG(openLink(*server, serverCfg, error), error);
     const unsigned short listenPort = server->localEndpoint().port;
     CHECK_MSG(server->stats().serverSessionsCurrent == 0, "初始在册会话应为 0");
     CHECK_MSG(server->stats().serverSessionsAccepted == 0, "初始累计接入应为 0");
 
-    auto clientA = comm::ITcpClient::create();
-    auto clientB = comm::ITcpClient::create();
-    CHECK_MSG(clientA->open(makeTcpClient(listenPort), error), error);
-    CHECK_MSG(clientB->open(makeTcpClient(listenPort), error), error);
-    CHECK(clientA->send("s1-a\n", error));
-    CHECK(clientB->send("s1-b\n", error));
+    auto clientA = makeLink("tcp-client");
+    auto clientB = makeLink("tcp-client");
+    CHECK_MSG(openLink(*clientA, makeTcpClient(listenPort), error), error);
+    CHECK_MSG(openLink(*clientB, makeTcpClient(listenPort), error), error);
+    CHECK(sendLink(*clientA, "s1-a\n", error));
+    CHECK(sendLink(*clientB, "s1-b\n", error));
     CHECK_MSG(serverIn.waitFrames(2, 3000) == 2, "两个客户端都应被服务端接受");
 
     CHECK_MSG(server->stats().serverSessionsCurrent == 2, "在册会话应为 2");
@@ -1477,10 +1542,10 @@ void testSessionStats() {
     CHECK_MSG(server->stats().serverSessionsCurrent == 1, "断开 1 个后在册应为 1");
     CHECK_MSG(server->stats().serverSessionsAccepted == 2, "累计接入不因断开减少");
 
-    auto tcpClient = comm::ITcpClient::create();
-    auto udpLink = comm::IUdp::create();
-    CHECK_MSG(tcpClient->open(makeTcpClient(listenPort), error), error);
-    CHECK_MSG(udpLink->open(makeUdp(), error), error);
+    auto tcpClient = makeLink("tcp-client");
+    auto udpLink = makeLink("udp");
+    CHECK_MSG(openLink(*tcpClient, makeTcpClient(listenPort), error), error);
+    CHECK_MSG(openLink(*udpLink, makeUdp(), error), error);
     CHECK(tcpClient->stats().serverSessionsCurrent == 0);
     CHECK(tcpClient->stats().serverSessionsAccepted == 0);
     CHECK(udpLink->stats().serverSessionsCurrent == 0);
@@ -1777,7 +1842,7 @@ void testDispatchHookThreadAffinity() {
     TcpEchoServer server;
     CHECK(server.start());
 
-    auto link = comm::ITcpClient::create();
+    auto link = makeLink("tcp-client");
     comm::TcpClientConfig config = makeTcpClient(server.port());
     config.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
     config.options.frame.delimiter = '\n';
@@ -1797,8 +1862,8 @@ void testDispatchHookThreadAffinity() {
     });
 
     std::string error;
-    CHECK_MSG(link->open(config, error), error);
-    CHECK(link->send("qt-hook\n", error));
+    CHECK_MSG(openLink(*link, config, error), error);
+    CHECK(sendLink(*link, "qt-hook\n", error));
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (received->empty() && std::chrono::steady_clock::now() < deadline) {

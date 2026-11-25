@@ -60,6 +60,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="CommConfigEditors.cpp" />
+    <ClCompile Include="LinkEditorFactory.cpp" />
     <ClCompile Include="LinkOptionsEditor.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -81,7 +82,8 @@ if not exist "$(SolutionDir)Public\Lib" mkdir "$(SolutionDir)Public\Lib"
 if not exist "$(SolutionDir)Public\Bin" mkdir "$(SolutionDir)Public\Bin"
 xcopy "$(TargetPath)" "$(SolutionDir)Public\Bin\" /s /y
 xcopy "$(SolutionDir)bin\$(TargetName).lib" "$(SolutionDir)Public\Lib\" /s /y
-rem 只发布两个头：程序集不含任何组合控件，页面拼装由宿主自己做
+rem 发布三个头：页面契约（LinkEditorFactory）+ 四个传输页 + 公共选项区
+xcopy "$(MSBuildProjectDirectory)\LinkEditorFactory.h" "$(SolutionDir)Public\Include\QTCommunicationCtrl\" /s /y
 xcopy "$(MSBuildProjectDirectory)\CommConfigEditors.h" "$(SolutionDir)Public\Include\QTCommunicationCtrl\" /s /y
 xcopy "$(MSBuildProjectDirectory)\LinkOptionsEditor.h" "$(SolutionDir)Public\Include\QTCommunicationCtrl\" /s /y</Command>
       <Message>复制 dll / lib / 头文件到 Public</Message>

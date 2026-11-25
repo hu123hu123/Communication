@@ -434,3 +434,50 @@ std::size_t QueueEditor::maxPending() const {
 comm::LinkOptions::Overflow QueueEditor::overflow() const {
     return static_cast<comm::LinkOptions::Overflow>(ui->overflowCombo->currentIndex());
 }
+
+// =============================================================================
+// ILinkEditor 适配：页面只与键值参数打交道，强类型接口内部转一道。
+//
+// 每个页面只写这两行转换，别的什么都不用改；新增一种链路时照抄这四行即可。
+// setParams 用 fromParams（纯映射，缺键取默认），params 用 toParams（全量输出）。
+// =============================================================================
+
+void TcpClientEditor::setParams(const comm::LinkParams& params) {
+    comm::TcpClientConfig config;
+    comm::fromParams(params, config);
+    setValue(config);
+}
+
+comm::LinkParams TcpClientEditor::params() const {
+    return comm::toParams(value());
+}
+
+void TcpServerEditor::setParams(const comm::LinkParams& params) {
+    comm::TcpServerConfig config;
+    comm::fromParams(params, config);
+    setValue(config);
+}
+
+comm::LinkParams TcpServerEditor::params() const {
+    return comm::toParams(value());
+}
+
+void UdpEditor::setParams(const comm::LinkParams& params) {
+    comm::UdpConfig config;
+    comm::fromParams(params, config);
+    setValue(config);
+}
+
+comm::LinkParams UdpEditor::params() const {
+    return comm::toParams(value());
+}
+
+void SerialEditor::setParams(const comm::LinkParams& params) {
+    comm::SerialConfig config;
+    comm::fromParams(params, config);
+    setValue(config);
+}
+
+comm::LinkParams SerialEditor::params() const {
+    return comm::toParams(value());
+}

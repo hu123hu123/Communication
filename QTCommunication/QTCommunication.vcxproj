@@ -77,6 +77,7 @@ xcopy "$(SolutionDir)third_party\asio\include\asio" "$(SolutionDir)Public\Includ
 
   <ItemGroup>
     <ClCompile Include="src\LinkImpl.cpp" />
+    <ClCompile Include="src\LinkFactory.cpp" />
     <ClCompile Include="src\CommRuntime.cpp" />
     <ClCompile Include="src\CommConfig.cpp" />
     <ClCompile Include="src\CoreConfig.cpp" />
@@ -98,6 +99,7 @@ xcopy "$(SolutionDir)third_party\asio\include\asio" "$(SolutionDir)Public\Includ
     <ClInclude Include="src\ErrorMap.h" />
     <ClInclude Include="src\FrameDecoder.h" />
     <ClInclude Include="src\LinkCore.h" />
+    <ClInclude Include="src\LinkRegistry.h" />
     <ClInclude Include="src\TcpCore.h" />
     <ClInclude Include="src\UdpCore.h" />
     <ClInclude Include="src\SerialCore.h" />

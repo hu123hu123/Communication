@@ -19,6 +19,9 @@
     <ClCompile Include="src\LinkImpl.cpp">
       <Filter>公共接口</Filter>
     </ClCompile>
+    <ClCompile Include="src\LinkFactory.cpp">
+      <Filter>公共接口</Filter>
+    </ClCompile>
     <ClCompile Include="src\CommRuntime.cpp">
       <Filter>公共接口</Filter>
     </ClCompile>
@@ -71,6 +74,9 @@
       <Filter>内部实现</Filter>
     </ClInclude>
     <ClInclude Include="src\LinkCore.h">
+      <Filter>内部实现</Filter>
+    </ClInclude>
+    <ClInclude Include="src\LinkRegistry.h">
       <Filter>内部实现</Filter>
     </ClInclude>
     <ClInclude Include="src\TcpCore.h">

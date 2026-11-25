@@ -16,12 +16,18 @@
     <ClCompile Include="CommConfigEditors.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
+    <ClCompile Include="LinkEditorFactory.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
     <ClCompile Include="LinkOptionsEditor.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
 
   <ItemGroup>
+    <ClInclude Include="LinkEditorFactory.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <QtMoc Include="CommConfigEditors.h">
       <Filter>头文件</Filter>
     </QtMoc>

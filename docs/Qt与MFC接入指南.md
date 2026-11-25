@@ -1,4 +1,4 @@
-﻿# QTCommunication 接口与集成指南（3.0.0）
+﻿# QTCommunication 接口与集成指南（4.0.0）
 
 本文是宿主的**唯一接入入口**：集成步骤、四种协议的完整使用示例、Qt 页面调用示例、
 MFC 接入方式与限制。
@@ -14,6 +14,7 @@ MFC 接入方式与限制。
 | `Public\Include\QTCommunication\CommLink.h` | 公共头（自包含，单文件） |
 | `Public\Lib\QTCommunication.lib` | 导入库（动态库方式） |
 | `Public\Bin\QTCommunication.dll` | 运行时可执行模块 |
+| `Public\Include\QTCommunicationCtrl\LinkEditorFactory.h` | 页面契约 + 页面工厂（Qt 专用） |
 | `Public\Include\QTCommunicationCtrl\CommConfigEditors.h` | 四个传输配置页控件（Qt 专用） |
 | `Public\Include\QTCommunicationCtrl\LinkOptionsEditor.h` | 公共选项区控件（Qt 专用） |
 | `Public\Lib\QTCommunicationCtrl.lib` / `Public\Bin\QTCommunicationCtrl.dll` | 控件程序集 |
@@ -41,9 +42,10 @@ MFC 接入方式与限制。
 
 | 选项 | 原因 |
 |---|---|
-| **C++17**（`/std:c++17`） | 公共头用到 `std::variant`、`if constexpr` |
+| **C++17**（`/std:c++17`） | 公共头用到 `[[maybe_unused]]` 等 C++17 特性 |
 | **`/utf-8`** | 源码是 UTF-8；不加会 C4819 连带 C4430（中文注释被按 GBK 解析、切断代码） |
-| **`/MD`**（与库一致） | 跨 DLL 的 `unique_ptr` 析构要求两侧同一 CRT |
+| **`/MD`**（与库一致） | 跨 DLL 的 `unique_ptr` 析构与 `LinkParams` 内部容器要求两侧同一 CRT |
+| **`/GR`**（RTTI，默认开） | `link->as<ISender>()` 的能力查询依赖它 |
 
 ### 1.4 最小验证
 
@@ -53,8 +55,8 @@ MFC 接入方式与限制。
 
 int main() {
     std::printf("QTCommunication %s\n", comm::version());
-    const auto ports = comm::availableSerialPorts();      // 串口枚举（无串口返回空）
-    std::printf("serial ports: %zu\n", ports.size());
+    std::printf("available links: %zu\n", comm::LinkFactory::availableTypes().size());
+    std::printf("serial ports: %zu\n", comm::availableSerialPorts().size());
     return 0;
 }
 ```
@@ -65,55 +67,78 @@ int main() {
 
 ### 2.1 对外暴露面
 
-对外只有两类东西：**config 结构体**与**四个分型虚接口**。内部引擎、传输核全部在 DLL 内，
-不出现在公共头里。
+对外只有四类东西：**一个基类**、**四个能力接口**、**参数载体**、**一个工厂**。
+内部引擎、传输核全部在 DLL 内，不出现在公共头里。
 
 ```
-配置：LinkOptions + TcpClientConfig / TcpServerConfig / UdpConfig / SerialConfig
-接口：ILink（公共能力）
-        ├── ITcpClient    open(TcpClientConfig)  send/sendSync
-        ├── ITcpServer    open(TcpServerConfig)  sendToSession/sendToSessionSync/sendToAll（+ SessionHandler）
-        ├── IUdp          open(UdpConfig)        send/sendSync + sendToEndpoint/sendToEndpointSync
-        └── ISerial       open(SerialConfig)     send/sendSync
-自由函数：validateOptions / validateConfig×4 / parseConfig×4 / parseLinkKind
-          configureRuntime / shutdownRuntime / version / availableSerialPorts
+参数：LinkParams（键值）  ＋  强类型视图（LinkOptions / TcpClientConfig / TcpServerConfig / UdpConfig / SerialConfig）
+接口：ILink（唯一基类，7 个纯虚）
+        ├── 能力 ISender          send / sendSync
+        ├── 能力 IEndpointSender  sendToEndpoint / sendToEndpointSync
+        ├── 能力 ISessionSender   sendToSession / sendToSessionSync
+        └── 能力 IBroadcaster     sendToAll
+工厂：LinkFactory::create(typeId) / hasType() / availableTypes()
+自由函数：toParams / fromParams×4 / validateOptions / validateConfig×4 / parseConfig×4
+          parseLinkKind / configureRuntime / shutdownRuntime / version / availableSerialPorts
 ```
 
-每个接口由 `static create()` 工厂创建，返回 `std::unique_ptr<接口>`；析构经虚析构回到 DLL 内释放。
+链路对象一律经 `LinkFactory::create()` 创建，返回 `std::unique_ptr<ILink>`；
+析构经虚析构回到 DLL 内释放。
 
-### 2.2 ILink 公共能力（四种传输都有）
+### 2.2 ILink 公共能力（所有链路都有）
+
+**必须实现的 7 个纯虚：**
 
 ```cpp
-void  close() noexcept;                        // 幂等；未 open 时无操作
+const char* typeId() const noexcept;                              // "tcp-client" / "can" / ...
+bool  open(const LinkParams& params, std::string& error);
+void  close() noexcept;                                           // 幂等；未 open 时无操作
 bool  isOpen() const noexcept;
-ConnectionState state() const noexcept;        // Disconnected / Connecting / Connected / Disconnecting
+ConnectionState state() const noexcept;                           // Disconnected / Connecting / Connected / Disconnecting
 bool  receive(ReceiveView&, int timeoutMs, std::string& error);   // 与 setDataHandler 互斥
+LinkParams params() const;                                        // 当前参数（未 open 时为默认值）
+```
+
+**有默认实现的部分：**
+
+```cpp
 void  setDataHandler(DataHandler);             // 异步收数据
 void  clearDataHandler() noexcept;
 void  setConnectHandler(ConnectHandler);       // 连接建立（首次 open + 自动重连恢复）
 void  setDisconnectHandler(DisconnectHandler); // 异常断开（主动 close 不报）
+void  setSessionHandler(SessionHandler);       // 会话接入（服务端能力，其余链路永不触发）
 void  setDispatchHook(DispatchHook);           // 回调落地线程（GUI 事件循环）
 int   dispatchCallbacks(int timeoutMs, std::string& error);  // 宿主泵：在调用线程上执行回调
 Endpoint localEndpoint() const;
 LinkStats stats() const;
 std::size_t pendingSendBytes() const noexcept;
 std::size_t pendingCallbacks() const noexcept;
+
+template <class T> T* as() noexcept;           // 能力查询，拿不到返回 nullptr
 ```
 
-### 2.3 各接口的能力差异
+### 2.3 能力矩阵
 
-| 能力 | ITcpClient | ITcpServer | IUdp | ISerial |
+| 能力 | tcp-client | tcp-server | udp | serial |
 |---|---|---|---|---|
-| `open(对应 config)` | ✓ | ✓ | ✓ | ✓ |
-| `config()` 读回当前配置 | ✓ | ✓ | ✓ | ✓ |
-| `send` / `sendSync` | ✓ | — | ✓ | ✓ |
-| `sendToSession(connectionId)` | — | ✓ | — | — |
-| `sendToAll(queued)` 广播全部会话 | — | ✓ | — | — |
-| `sendToEndpoint(target)` | — | — | ✓ | — |
-| `setSessionHandler`（会话接入） | — | ✓ | — | — |
+| `ILink`（生命周期 / 收 / 回调 / 统计） | ✓ | ✓ | ✓ | ✓ |
+| `ISender`：`send` / `sendSync` | ✓ | — | ✓ | ✓ |
+| `IEndpointSender`：`sendToEndpoint*` | — | — | ✓ | — |
+| `ISessionSender`：`sendToSession*` | — | ✓ | — | — |
+| `IBroadcaster`：`sendToAll` | — | ✓ | — | — |
 | 自动重连（`options.reconnect`） | ✓ | ✓ | **不适用** | ✓ |
 
-跨类型方法在接口上不存在（`ITcpClient` 没有 `sendToSession`），写错编译期就报错。
+服务端没有 `ISender`：它有多个对端，"面向整条链路单播"没有语义。
+
+宿主拿不到某能力时 `as<T>()` 返回 `nullptr`——这是运行期判断，**必须先判空**：
+
+```cpp
+if (comm::ISender* sender = link->as<comm::ISender>()) {
+    sender->send(payload, size, error);
+} else {
+    // 这条链路不支持单播发送
+}
+```
 
 ### 2.4 回调模型
 
@@ -121,13 +146,13 @@ std::size_t pendingCallbacks() const noexcept;
 |---|---|---|
 | `DataHandler` | 收到完整帧 | 默认库串行线程；有 DispatchHook 则投递到宿主 |
 | `ConnectHandler` | 首次 `open()` 成功、自动重连恢复成功 | 同上 |
-| `SessionHandler` | 仅 `ITcpServer`：每个客户端 accept 成功 | 同上 |
+| `SessionHandler` | 服务端：每个客户端 accept 成功 | 同上 |
 | `DisconnectHandler` | 仅**异常**断开（对端关闭 / RST / 串口拔出 / 致命 I/O） | 同上 |
 
 三条硬约定：
 
 1. **回调必须先于 `open()` 挂上**——open 时才把调度器交给内核，之后挂会让首帧走默认线程。
-2. **User 主动 `close()` 与 `open()` 失败都不触发任何回调**（前者自己发起，后者走返回值 + error）。
+2. **用户主动 `close()` 与 `open()` 失败都不触发任何回调**（前者自己发起，后者走返回值 + error）。
 3. **析构不调用 `close()`**：析构不阻塞；要立即释放端口/socket 必须显式 `close()`。
 
 GUI 宿主用 `setDispatchHook` 把回调切到 UI 线程：
@@ -144,8 +169,7 @@ link->setDispatchHook([this](std::function<void()> task) {
 >
 > - **不泵也完全合法**。什么都不写，回调落在库的串行回调线程（`dispatchThreads` 默认 1，
 >   全局串行、多链路互不并发），代价是回调里不能直接碰界面，访问共享数据要自己加锁。
-> - `dispatchCallbacks()` 的**一次调用就是一次泵**，库不会替你自动泵；注册回调的线程只是
->   "宿主线程"（有泵的资格），并不等于回调会落到这条线程上。
+> - `dispatchCallbacks()` 的**一次调用就是一次泵**，库不会替你自动泵。
 > - 选型只看一条：回调里要不要碰只能在某条线程碰的对象。要 → 泵（GUI 首选 `setDispatchHook`）；
 >   不要 → 不泵。
 > - `close()` 会让阻塞中的泵立刻以 `NotOpen` 返回，而**断线不会让泵退出**（配了自动重连时
@@ -162,190 +186,169 @@ link->setDispatchHook([this](std::function<void()> task) {
 ```cpp
 #include <QTCommunication/CommLink.h>
 
-void tcpClientDemo() {
-    auto link = comm::ITcpClient::create();
+std::string error;
 
-    link->setDataHandler([](const comm::Endpoint& from, const std::uint8_t* data,
-                            std::size_t size) {
-        // from.address / from.port：对端；数据在回调期间有效
-    });
-    link->setConnectHandler([](const comm::Endpoint& local) {
-        // 连上了（含自动重连恢复）；local.port 是实际出口端口
-    });
-    link->setDisconnectHandler([](const comm::Endpoint& peer, comm::ErrorCode reason,
-                                  const std::string& detail) {
-        // 异常断开；重连已启用时 detail 末尾带"（将自动重连）"
-    });
-
-    comm::TcpClientConfig cfg;
-    cfg.options.name = "plc-1";                       // 业务别名（进日志与断开 detail）
-    cfg.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
-    cfg.options.frame.delimiter = '\n';
-    cfg.options.reconnect.enabled = true;             // 异常断开后自动重连
-    cfg.options.reconnect.intervalMs = 1000;
-    cfg.options.reconnect.maxIntervalMs = 30000;
-    cfg.options.reconnect.maxAttempts = 0;            // 0 = 无限
-    cfg.remoteHost = "192.168.1.10";
-    cfg.remotePort = 502;
-    cfg.connectTimeoutMs = 3000;                      // 建议 3000~8000
-    cfg.tcpNoDelay = true;
-
-    std::string error;
-    if (!link->open(cfg, error)) {
-        // error 形如 "ConnectTimeout: ..."；规则与 validateConfig 同源
-        return;
-    }
-
-    link->send("hello", error);                        // 异步：false 只代表"没入队"
-    link->sendSync("hello", 1000, error);              // 同步：等写出完成
-
-    comm::ReceiveView view;                            // 与 setDataHandler 二选一
-    if (link->receive(view, 1000, error)) {
-        // view.data / view.size：借用语义，下次 receive/close 前有效
-    }
-
-    link->close();
+// 1) 造对象（返回唯一基类指针）
+std::unique_ptr<comm::ILink> link = comm::LinkFactory::create("tcp-client", error);
+if (!link) {
+    // 只有 typeId 拼错才会走到这里
 }
+
+// 2) 先挂回调，再 open
+link->setDispatchHook([this](std::function<void()> task) {
+    QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection);
+});
+link->setDataHandler([this](const comm::Endpoint& from, const std::uint8_t* data,
+                            std::size_t size) {
+    // 已在 UI 线程
+});
+link->setConnectHandler([this](const comm::Endpoint& local) { /* 连上了（含重连恢复） */ });
+link->setDisconnectHandler([this](const comm::Endpoint& peer, comm::ErrorCode reason,
+                                  const std::string& detail) {
+    // 仅异常断开
+});
+
+// 3) 配置 + open
+comm::TcpClientConfig cfg;
+cfg.options.name = "plc-1";
+cfg.remoteHost = "192.168.1.10";
+cfg.remotePort = 502;
+cfg.connectTimeoutMs = 3000;
+cfg.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
+cfg.options.frame.delimiter = '\n';
+cfg.options.reconnect.enabled = true;
+
+if (!link->open(comm::toParams(cfg), error)) {
+    // error: ConnectRefused / ConnectTimeout / DnsResolveFailed / InvalidArgument ...
+}
+
+// 4) 发送（能力查询）
+if (comm::ISender* sender = link->as<comm::ISender>()) {
+    sender->send(std::string("hello\n"), error);                      // 异步入队
+    std::size_t written = 0;
+    sender->sendSync(std::string("hello\n"), 1000, written, error);   // 同步
+}
+
+// 5) 读回当前配置 / 统计
+const comm::TcpClientConfig live = comm::paramsAs<comm::TcpClientConfig>(link->params());
+const comm::LinkStats stats = link->stats();
+
+link->close();
 ```
 
 ### 3.2 TCP 服务端
 
 ```cpp
-void tcpServerDemo() {
-    auto server = comm::ITcpServer::create();
+std::string error;
+std::unique_ptr<comm::ILink> server = comm::LinkFactory::create("tcp-server", error);
 
-    server->setSessionHandler([&](const comm::Endpoint& peer) {
-        // 每个客户端 accept 成功即触发（不发数据也知道）
-        // peer.address / peer.port / peer.connectionId 标识会话
-        std::string err;
-        server->sendToSession(peer.connectionId, "welcome", err);   // 定向：只发给这个会话
-    });
-    server->setDataHandler([](const comm::Endpoint& from, const std::uint8_t* data,
+server->setSessionHandler([this](const comm::Endpoint& peer) {
+    // 每个客户端 accept 成功触发一次；peer.connectionId 标识会话
+});
+server->setDataHandler([this](const comm::Endpoint& from, const std::uint8_t* data,
                               std::size_t size) {
-        // from.connectionId：哪个会话发来的
-    });
-    server->setDisconnectHandler([](const comm::Endpoint& peer, comm::ErrorCode reason,
-                                    const std::string& detail) {
-        // peer.connectionId != 0 → 某个会话断了；== 0 → 监听本身出错
-    });
+    // from.connectionId 标识数据来自哪个会话
+});
 
-    comm::TcpServerConfig cfg;
-    cfg.options.name = "gateway";
-    cfg.bindHost = "0.0.0.0";
-    cfg.bindPort = 9000;                 // 0 = 系统分配
-    cfg.backlog = 128;
-    cfg.maxSessions = 64;                // 打满后拒绝新会话
+comm::TcpServerConfig cfg;
+cfg.options.name = "server-1";
+cfg.bindHost = "0.0.0.0";
+cfg.bindPort = 9001;          // 0 = 系统分配，实际端口用 localEndpoint() 取
+cfg.backlog = 128;
+cfg.maxSessions = 64;
+cfg.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
 
-    std::string error;
-    if (!server->open(cfg, error)) {
-        return;
-    }
+if (!server->open(comm::toParams(cfg), error)) { /* AddressInUse / InvalidArgument ... */ }
 
-    const comm::Endpoint listen = server->localEndpoint();   // bindPort=0 时从这里取实际端口
+const std::uint16_t actualPort = server->localEndpoint().port;
 
-    // 广播：发给当前全部已接入会话；queued 是实际入队的会话数
-    std::size_t queued = 0;
-    if (!server->sendToAll("broadcast to all", queued, error)) {
-        // 走到这里通常是"此刻还没有会话接入"（不是链路错误），error 会写明
-    }
-
-    // 定向发给某个会话：id 来自 SessionHandler 的 peer.connectionId
-    //   或数据回调的 from.connectionId
-    // server->sendToSession(peerId, "hello client", error);
-    // server->sendToSessionSync(peerId, "hello client", 1000, error);
-
-    server->close();
+// 定向发送（按会话）
+if (comm::ISessionSender* session = server->as<comm::ISessionSender>()) {
+    session->sendToSession(connectionId, std::string("pong\n"), error);
+    std::size_t written = 0;
+    session->sendToSessionSync(connectionId, std::string("pong\n"), 2000, written, error);
 }
-```
 
-服务端**没有** `send()`——多对端下"面向整条链路发送"没有语义，所以它的发送面就是上面两条：
-`sendToSession*(id, ...)` 定向、`sendToAll(...)` 广播。
+// 广播（快照语义）
+if (comm::IBroadcaster* broadcaster = server->as<comm::IBroadcaster>()) {
+    std::size_t queued = 0;
+    broadcaster->sendToAll(std::string("notify\n"), queued, error);   // queued = 入队的会话数
+}
+
+server->close();
+```
 
 ### 3.3 UDP
 
-UDP 有两种用法：
-
-| 模式 | 配置 | 发送 |
-|---|---|---|
-| **免连接（unconnected）** | 只填 `bindHost/bindPort` | `sendToEndpoint(target, ...)` 必须带目标 |
-| **已连接（connected）** | 再填 `peerHost/peerPort` | `send(...)` 直发；也可继续用 `sendToEndpoint` |
-
 ```cpp
-void udpDemo() {
-    auto udp = comm::IUdp::create();
-    udp->setDataHandler([](const comm::Endpoint& from, const std::uint8_t* data, std::size_t size) {
-        // from 是数据来源（UDP 必读）
-    });
+std::string error;
+std::unique_ptr<comm::ILink> link = comm::LinkFactory::create("udp", error);
 
-    comm::UdpConfig cfg;
-    cfg.options.name = "udp-a";
-    cfg.bindHost = "0.0.0.0";
-    cfg.bindPort = 9001;
-    cfg.peerHost = "192.168.1.20";        // 非空 = connected 模式
-    cfg.peerPort = 9001;
-    cfg.enableBroadcast = false;
-    cfg.maxDatagram = 65507;
+comm::UdpConfig cfg;
+cfg.bindHost = "0.0.0.0";
+cfg.bindPort = 9002;
+cfg.peerHost = "192.168.1.20";   // 非空 = connected 模式，send() 直发
+cfg.peerPort = 9001;
+cfg.enableBroadcast = false;
+cfg.maxDatagram = 65507;
 
-    std::string error;
-    if (!udp->open(cfg, error)) {
-        return;
-    }
+if (!link->open(comm::toParams(cfg), error)) { /* PortBusy / AccessDenied ... */ }
 
-    udp->send("connected send", error);                    // connected 模式下可用
-
-    comm::Endpoint target;
-    target.address = "192.168.1.21";
-    target.port = 9001;
-    udp->sendToEndpoint(target, "direct send", error);     // 免连接模式 / 定向发送
-    udp->sendToEndpointSync(target, "sync send", 1000, error);
-
-    udp->close();
+if (comm::ISender* sender = link->as<comm::ISender>()) {
+    sender->send(std::string("hello"), error);      // 发给 peerHost:peerPort
 }
+
+// 免连接定向发送（peerHost 为空时用这个）
+if (comm::IEndpointSender* endpointSender = link->as<comm::IEndpointSender>()) {
+    comm::Endpoint target;
+    target.address = "192.168.1.30";
+    target.port = 9003;
+    endpointSender->sendToEndpoint(target, std::string("hello"), error);
+}
+
+// 收：from 带来源地址（UDP 必读）
+comm::ReceiveView view;
+if (link->receive(view, 1000, error)) {
+    const comm::Endpoint from = view.from;
+}
+
+link->close();
 ```
 
-**UDP 的两个"不生效"要记住**：
-
-- `options.frame` 恒被忽略（一个报文即一帧，强制 Raw）
-- `options.reconnect` **不适用**：UDP 没有"断开"事件（ICMP 端口不可达不会驱逐链路），
-  自动重连没有触发点。需要"对端不可达"感知请做应用层心跳；需要重建本地绑定（换网卡等）
-  时由宿主 `close()` + 重新 `open()`。
+注意：UDP 的分帧恒为 `Raw`（一个报文一帧，`options.frame` 设置会被忽略）；
+UDP 无连接语义，`options.reconnect` 不适用。
 
 ### 3.4 串口
 
 ```cpp
-void serialDemo() {
-    // 可用端口列表（真实调用库导出函数；Windows 下按 QueryDosDevice 枚举）
-    const std::vector<std::string> ports = comm::availableSerialPorts();
+std::string error;
+std::unique_ptr<comm::ILink> link = comm::LinkFactory::create("serial", error);
 
-    auto port = comm::ISerial::create();
-    port->setDataHandler([](const comm::Endpoint&, const std::uint8_t* data, std::size_t size) {
-        // 串口没有对端概念，Endpoint 可忽略
-    });
-    // 串口拔出会触发异常断开（reason = DeviceLost）
-    port->setDisconnectHandler([](const comm::Endpoint&, comm::ErrorCode reason,
-                                  const std::string& detail) { /* ... */ });
+comm::SerialConfig cfg;
+cfg.options.name = "scanner";
+cfg.portName = "COM3";
+cfg.baudRate = 115200;
+cfg.dataBits = 8;
+cfg.parity = comm::SerialConfig::Parity::None;
+cfg.stopBits = comm::SerialConfig::StopBits::One;
+cfg.flow = comm::SerialConfig::Flow::None;
 
-    comm::SerialConfig cfg;
-    cfg.options.name = "com3";
-    cfg.portName = "COM3";                  // 支持 COM10 及以上
-    cfg.baudRate = 115200;
-    cfg.dataBits = 8;                       // 5~8
-    cfg.parity = comm::SerialConfig::Parity::None;
-    cfg.stopBits = comm::SerialConfig::StopBits::One;
-    cfg.flow = comm::SerialConfig::Flow::None;
-    cfg.options.frame.mode = comm::FrameConfig::Mode::Delimiter;
-    cfg.options.frame.delimiter = '\n';
-    cfg.options.reconnect.enabled = true;   // 串口拔出后自动重开
+if (!link->open(comm::toParams(cfg), error)) {
+    // PortNotFound / PortBusy / AccessDenied
+}
 
-    std::string error;
-    if (!port->open(cfg, error)) {
-        // 常见：PortNotFound（端口不存在）、PortBusy（被别的程序占用）
-        return;
-    }
+if (comm::ISender* sender = link->as<comm::ISender>()) {
+    sender->send(std::string("TRIGGER\r\n"), error);
+}
 
-    port->send("AT\r\n", error);
-    port->sendSync("AT\r\n", 1000, error);
-    port->close();
+link->close();
+```
+
+可用端口枚举：
+
+```cpp
+for (const std::string& port : comm::availableSerialPorts()) {
+    combo->addItem(QString::fromStdString(port));
 }
 ```
 
@@ -353,137 +356,101 @@ void serialDemo() {
 
 ## 四、Qt 页面调用示例
 
-控件程序集提供**四个传输配置页**（每页自带完整参数，含公共选项区）：
-
-| 控件类 | 头文件 | 编辑的 config |
-|---|---|---|
-| `TcpClientEditor` | `CommConfigEditors.h` | `TcpClientConfig` |
-| `TcpServerEditor` | `CommConfigEditors.h` | `TcpServerConfig` |
-| `UdpEditor` | `CommConfigEditors.h` | `UdpConfig` |
-| `SerialEditor` | `CommConfigEditors.h` | `SerialConfig` |
-| `LinkOptionsEditor` | `LinkOptionsEditor.h` | `LinkOptions`（公共选项区，四页各自内嵌一份） |
-
 ### 4.1 在 Designer 里用
 
-1. 拖一个 `QWidget` 到窗体（或直接放一个 `QWidget` 占位）
-2. 右键 → **提升为...（Promote to）**
-3. 提升的类名填 `SerialEditor`（或另外三种），头文件填 `CommConfigEditors.h`，**勾选"全局包含"**
-4. 点"添加"→"提升"
+- 提升为 `TcpClientEditor` / `TcpServerEditor` / `UdpEditor` / `SerialEditor`，
+  头文件 `CommConfigEditors.h`，勾"全局包含"
+- 只要公共选项区：提升为 `LinkOptionsEditor`，头文件 `LinkOptionsEditor.h`
 
-### 4.2 页面 → 对象：同一份 config，无转换
+四个传输页是同构的，末尾都内嵌一个 `LinkOptionsEditor`（名称 / 分帧 / 重连 / 队列）。
 
-页面的 `value()` 吐出的就是对象 `open()` 接收的结构：
+### 4.2 页面 → 对象：键值参数直通
+
+页面与链路之间只有 `comm::LinkParams` 一种数据，没有类型转换，也不需要页面认识链路：
 
 ```cpp
-// 只做串口的宿主：一个页面 + 一个对象
-SerialEditor* page = new SerialEditor(this);
+#include "CommConfigEditors.h"
 
-auto port = comm::ISerial::create();
+SerialEditor* editor = new SerialEditor(this);
+layout->addWidget(editor);
 
-// 回调先挂（早于 open）
-port->setDispatchHook([this](std::function<void()> task) {
-    QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection);
-});
-port->setDataHandler([this](const comm::Endpoint&, const std::uint8_t* data, std::size_t size) {
-    logEdit->appendPlainText(QString::fromUtf8(reinterpret_cast<const char*>(data), int(size)));
-});
-port->setConnectHandler([this](const comm::Endpoint&) { statusLabel->setText("已连接"); });
-port->setDisconnectHandler([this](const comm::Endpoint&, comm::ErrorCode reason,
-                                  const std::string& detail) {
-    statusLabel->setText("已断开：" + QString::fromUtf8(comm::errorCodeName(reason)));
-});
-
-// 连接：页面配置 → open
-void onConnect() {
-    QString reason;
-    if (!page->isConfigValid(&reason)) {         // 提交前即时校验（规则来自库）
-        QMessageBox::warning(this, "参数不合法", reason);
-        return;
-    }
-    comm::SerialConfig cfg = page->value();       // 完整参数：串口字段 + options
-    std::string error;
-    if (!port->open(cfg, error)) {
-        QMessageBox::warning(this, "打开失败",
-                             QString::fromUtf8(error.data(), int(error.size())));
-    }
+// 页面 → 参数 → open
+std::string error;
+std::unique_ptr<comm::ILink> link = comm::LinkFactory::create("serial", error);
+if (link->open(editor->params(), error)) {
+    // 打开成功
 }
 
-// 断开
-void onDisconnect() { port->close(); }
+// 参数 → 页面（例如从工程文件恢复）
+link->close();
+editor->setParams(link->params());
+```
+
+页面原来的强类型接口仍然保留，内部就是这两个方法的包装：
+
+```cpp
+comm::SerialConfig cfg = editor->value();   // 等价于 paramsAs<SerialConfig>(editor->params())
+editor->setValue(cfg);                      // 等价于 setParams(toParams(cfg))
 ```
 
 ### 4.3 页面常用 API
 
-```cpp
-SerialEditor* page = new SerialEditor(this);   // 换成 TcpClientEditor 等，用法同构
+| 方法 | 说明 |
+|---|---|
+| `QWidget* widget()` | 页面本体，宿主 addWidget 用 |
+| `void setParams(const comm::LinkParams&)` | 参数 → 页面 |
+| `comm::LinkParams params() const` | 页面 → 参数，可直接喂 `ILink::open()` |
+| `bool isConfigValid(QString* reason = nullptr) const` | 即时校验（内部调 `comm::validateConfig`） |
+| `void setEditable(bool)` | 整页只读 |
+| `void setOptionsVisible(bool)` | 公共选项区是否露出（隐藏后值照常往返） |
+| `void edited()` | 用户改动任意字段后发出（`setParams` 不触发） |
+| `void setValue(const comm::TcpClientConfig&)` 等 ×4 | 强类型便捷入口 |
+| `comm::TcpClientConfig value() const` 等 ×4 | 强类型便捷出口 |
 
-page->setValue(cfg);              // 刷入（不发 edited）
-comm::SerialConfig cfg = page->value();   // 类型与页面绑定：串口页吐 SerialConfig，
-                                          // TCP 客户端页吐 TcpClientConfig，以此类推
-page->setEditable(false);         // 连接中锁住
-page->setOptionsVisible(false);   // 隐藏公共选项区（值仍往返，value() 照样吐出）
-page->isConfigValid(&reason);     // 即时校验，reason 可直接展示
-connect(page, &SerialEditor::edited, this, [] { /* 用户改了某个字段 */ });
-```
+### 4.4 运行期选传输（按 typeId 取页面）
 
-四个页面同构，各自 `value()` 的类型就是对应对象 `open()` 接收的那份 config——中间没有任何
-转换。UDP 页会把**分帧区**与**自动重连区**置灰并给出提示（这两项对 UDP 不生效）。
-
-**要在一个窗口里切换传输类型**：放一个 `QTabWidget`，四页各**提升**（Promote to）为一个
-Editor（`TcpClientEditor` / `TcpServerEditor` / `UdpEditor` / `SerialEditor`，头文件
-`CommConfigEditors.h`，勾"全局包含"）。测试台 `MainWindow.ui` 就是完整范例：
+4.0.0 不需要 `std::variant`：链路只有一个基类指针，页面由工厂按同一个 `typeId` 取。
 
 ```cpp
-// 页签只决定"用哪一页的参数"，四页各自独立持有自己的 config
-ui->tabs->setCurrentIndex(static_cast<int>(comm::LinkKind::TcpClient));
-auto link = comm::ITcpClient::create();
-std::string error;
-if (!link->open(ui->tcpClientEditor->value(), error)) { /* ... */ }
+#include "LinkEditorFactory.h"
 
-// 连接期间锁页签 + 锁参数，避免"链路已建好、界面还在改"的误解
-ui->tabs->tabBar()->setEnabled(false);
-ui->tcpClientEditor->setEditable(false);
-```
-
-库**不提供**组合控件（没有"选择器 + 页栈"这种类）——拼装留给宿主，页签、分组、单页、
-对话框都是宿主自己的界面决策。
-
-### 4.4 运行期选传输（宿主自持 variant）
-
-库不提供统一容器——接口是分型的，容器形态由宿主决定：
-
-```cpp
-using LinkSlot = std::variant<std::monostate,
-                              std::unique_ptr<comm::ITcpClient>,
-                              std::unique_ptr<comm::ITcpServer>,
-                              std::unique_ptr<comm::IUdp>,
-                              std::unique_ptr<comm::ISerial>>;
-LinkSlot m_link;
-
-template <typename Interface, typename Config>
-bool openTyped(const Config& cfg, std::string& error) {
-    using Ptr = std::unique_ptr<Interface>;
-    if (!std::holds_alternative<Ptr>(m_link)) {
-        m_link = Ptr{};                       // 切到目标 alternative（旧链路析构）
-    }
-    auto& slot = std::get<Ptr>(m_link);
-    slot.reset();
-    slot = Interface::create();
-    Interface* link = slot.get();
-    // 挂回调（DispatchHook 等）→ 再 open
-    return link->open(cfg, error);
+// 界面下拉框：链路类型与页面类型来自同一份注册表
+for (const comm::LinkTypeInfo& info : comm::LinkFactory::availableTypes()) {
+    combo->addItem(QString::fromUtf8(info.displayName.data(), int(info.displayName.size())),
+                   QString::fromStdString(info.id));
 }
 
-// 调用：openTyped<comm::ITcpClient>(page->value(), error);
-// 跨类型关闭：visit + 判空后 ->close()
+// 用户切换类型
+const QString typeId = combo->currentData().toString();
+std::string error;
+std::unique_ptr<comm::ILink> link = comm::LinkFactory::create(typeId.toStdString(), error);
+
+ILinkEditor* editor = LinkEditorFactory::create(typeId, this);
+if (editor != nullptr) {
+    editor->setParams(link->params());     // 回填该类型的默认/现有参数
+    pageLayout->addWidget(editor->widget());
+}
+
+// 提交
+QString reason;
+if (!editor->isConfigValid(&reason)) {
+    QMessageBox::warning(this, QStringLiteral("参数不对"), reason);
+} else if (!link->open(editor->params(), error)) {
+    // 打开失败
+}
 ```
+
+只要"一种传输一个固定页面"（例如只做串口），直接 `new SerialEditor` 即可，不必走工厂。
 
 ### 4.5 编码（中文必读）
 
-- 库的字符串契约是 **UTF-8**：`QString::fromUtf8(s.data(), int(s.size()))`、`QString::toUtf8()`。
-  不要用 `fromStdString` / `toLocal8Bit`。
-- **数据面是透明字节**，库不解释 payload；中文显示取决于两端约定（详见测试台的编码下拉：
-  自动 / UTF-8 / GB18030 / HEX）。与 NetAssist 这类默认 ANSI 的工具对测时选 GB18030。
+接口里所有 `std::string` 都是 **UTF-8**。Qt5 侧必须用长度明确的转换：
+
+```cpp
+QString s = QString::fromUtf8(text.data(), static_cast<int>(text.size()));   // 对
+QString bad = QString::fromStdString(text);                                  // 错：按 Latin-1 解释
+std::string back = s.toUtf8().toStdString();                                 // 对
+```
 
 ---
 
@@ -493,14 +460,14 @@ bool openTyped(const Config& cfg, std::string& error) {
 
 | 项 | MFC 宿主 |
 |---|---|
-| 通信库（config + 四接口） | ✅ 直接用（公共头零 Qt/MFC 依赖） |
-| `QTCommunicationCtrl` 的配置页（`TcpClientEditor` 等） | ❌ **不可用**（Qt Widgets 控件） |
+| 通信库（`ILink` + 能力接口 + 参数结构） | ✅ 直接用（公共头零 Qt/MFC 依赖） |
+| `QTCommunicationCtrl` 的配置页 | ❌ **不可用**（Qt Widgets 控件） |
 | 配置页面 | **由 MFC 宿主自行设计**（见 5.2） |
 
 > **明确声明**：本库**不提供 MFC 版配置页面**，也不提供 MFC 与 Qt 控件的互操作层。
 > MFC 宿主需要自己用 `CDialog` / 对话框资源设计参数界面，再按字段填入对应的 config
-> 结构体。config 是纯数据结构（公开成员、可 `=` 赋值），这个映射是一对一的直译，
-> 不需要任何封装。原因是页面属于"宿主自己的交互风格"（MFC 用 DDX、公司有统一的界面规范），
+> 结构体。config 是纯数据结构（公开成员、可 `=` 赋值），这个映射是一对一的直译。
+> 原因是页面属于"宿主自己的交互风格"（MFC 用 DDX、公司有统一的界面规范），
 > 硬塞一套 Qt 控件反而增加依赖与维护面。
 
 ### 5.2 MFC 自行设计页面的最小示例
@@ -512,9 +479,10 @@ bool openTyped(const Config& cfg, std::string& error) {
 #include <QTCommunication/CommLink.h>
 
 class CCommDlg : public CDialogEx {
-    std::unique_ptr<comm::ITcpClient> m_link = comm::ITcpClient::create();
+    std::unique_ptr<comm::ILink> m_link;
     static const UINT WM_COMM_CALLBACK = WM_APP + 1;
     afx_msg void OnBnClickedConnect();
+    afx_msg void OnBnClickedSend();
     afx_msg LRESULT OnCommCallback(WPARAM, LPARAM);
     DECLARE_MESSAGE_MAP()
 };
@@ -523,6 +491,13 @@ class CCommDlg : public CDialogEx {
 ```cpp
 BOOL CCommDlg::OnInitDialog() {
     CDialogEx::OnInitDialog();
+
+    std::string error;
+    m_link = comm::LinkFactory::create("tcp-client", error);
+    if (!m_link) {
+        AfxMessageBox(CString(CA2W(error.c_str(), CP_UTF8)));
+        return TRUE;
+    }
 
     // 回调投递到窗口线程（必须先于 open）
     m_link->setDispatchHook([this](std::function<void()> task) {
@@ -543,7 +518,7 @@ BOOL CCommDlg::OnInitDialog() {
     return TRUE;
 }
 
-// 连接按钮：控件值 → config → open（页面与数据的映射就在这几行）
+// 连接按钮：控件值 → config → toParams → open
 void CCommDlg::OnBnClickedConnect() {
     CString host, name;
     GetDlgItemText(IDC_EDIT_HOST, host);
@@ -558,8 +533,16 @@ void CCommDlg::OnBnClickedConnect() {
     cfg.connectTimeoutMs = 5000;
 
     std::string error;
-    if (!m_link->open(cfg, error)) {
+    if (!m_link->open(comm::toParams(cfg), error)) {
         AfxMessageBox(CString(CA2W(error.c_str(), CP_UTF8)));
+    }
+}
+
+// 发送按钮：能力查询后再发
+void CCommDlg::OnBnClickedSend() {
+    if (comm::ISender* sender = m_link->as<comm::ISender>()) {
+        std::string error;
+        sender->send(std::string("PING\r\n"), error);
     }
 }
 
@@ -590,7 +573,7 @@ void CCommDlg::OnDestroy() {
 
 MFC 的扩展写法：用 `DDX_Text` 把控件绑到成员变量，点击"连接"时把成员变量逐字段填进 config；
 服务端页放"会话列表"用 `CListCtrl`，数据回调里按 `from.connectionId` 更新行即可
-（行数据即会话状态，`SessionHandler` 负责新增行、`DisconnectHandler` 负责标灰/删除）。
+（`SessionHandler` 负责新增行、`DisconnectHandler` 负责标灰/删除）。
 
 ### 5.3 字符串转换
 
@@ -616,13 +599,16 @@ Unicode 工程里 `CString` 即 `CStringW`；**必须显式给 `CP_UTF8`**，不
 | 回调里碰控件崩溃 | 没注入 `DispatchHook`，或注入晚于 `open()` | 在 `open()` **之前**注入 |
 | 中文错误消息乱码 | 用了 `fromStdString` / `toLocal8Bit` | 全程 `fromUtf8` / `toUtf8` |
 | C4819 + 一串 C4430 | 工程没开 `/utf-8` | 「C/C++ → 命令行 → 其他选项」加 `/utf-8` |
+| `create()` 返回空 | `typeId` 拼错或该类型没注册 | `LinkFactory::availableTypes()` 打印一遍实际可用的 id |
+| `send()` 调不到 | 只拿到了 `ILink`，没做能力查询 | `auto* s = link->as<comm::ISender>()`，先判空 |
 | `open` 返回 `ConnectTimeout` 而非 `ConnectRefused` | `connectTimeoutMs` 太小（关闭端口的 RST 可能要 ~2s） | 超时给到 3000~8000 |
 | 退出时崩溃 | 回调还挂着，对象先死了 | `clearXxxHandler()` → `close()` → 再析构 |
 | `receive()` 返回 `ModeConflict` | 已经设置了 `DataHandler` | 二选一，或先 `clearDataHandler()` |
 | `open()` 报 `AlreadyOpen` | 同一对象已连接 | 先 `close()`；换配置要重开 |
 | `options.reconnect.enabled = true` 没生效 | 只对**异常断开**生效（UDP 无此事件） | 连不上自动重试要在 `open()` 失败后自己循环 |
-| 服务端不知道客户端连上 | 没挂 `SessionHandler` | `ITcpServer::setSessionHandler`，accept 即触发 |
-| 服务端想推送给所有客户端 | 逐个 `sendToSession` 太麻烦 | `sendToAll(text, queued, error)`；`queued==0` 或 false 说明当时没有会话 |
+| 服务端不知道客户端连上 | 没挂 `SessionHandler` | `setSessionHandler`，accept 即触发 |
+| 服务端想推送给所有客户端 | 逐个 `sendToSession` 太麻烦 | `as<IBroadcaster>()->sendToAll(...)`；`queued==0` 说明当时没有会话 |
 | 自动重连恢复了但 UI 没更新 | 没挂 `ConnectHandler` | 重连恢复也走 `ConnectHandler` |
-| `LNK2019` 找不到 2.x 的链路类符号 | 宿主还在按 2.x 的「判别联合体 + 抽象接口」写 | 3.0.0 已删那些类型，改成 `Ixxx::create()` + config |
+| `LNK2019` 找不到 `Ixxx::create` | 宿主还在按 3.x 的分型接口写 | 4.0.0 已改为 `LinkFactory::create(typeId)` + 能力接口 |
+| `as<T>()` 一直返回空 | 没开 `/GR`，或该链路确实不具备此能力 | 确认编译选项；用能力矩阵核对 |
 | `dumpbin` 看不到 `QTCommunication.dll` 依赖 | 只加了 `AdditionalDependencies` 而没调任何导出函数 | 调用 `availableSerialPorts` / `validateConfig` 等才会产生导入项 |

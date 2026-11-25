@@ -6,6 +6,7 @@
 
 #include "CoreConfig.h"
 #include "LinkCore.h"
+#include "LinkRegistry.h"
 #include "SerialCore.h"
 #include "TcpCore.h"
 #include "UdpCore.h"
@@ -365,11 +366,10 @@ private:
     std::condition_variable coreCv;
 };
 
-/// DLL 内部：ILink 全部公共能力经 CoreEngine 转发（写一次）。
-/// 混入模板：LinkBase<ITcpClient> 继承 ITcpClient，四个实现类继承各自的
-/// LinkBase 特化，只补 open / config / send 面。engine_ 为 protected。
-template <typename InterfaceT>
-class LinkBase : public InterfaceT {
+
+/// 基类：把 ILink 的全部通用动作转发给 CoreEngine（写一次，四个实现共用）。
+/// 这里不含 open / params / typeId —— 那三个跟"具体链路"绑定，由派生类实现。
+class LinkBase : public ILink {
 public:
     void close() noexcept override { engine_.close(); }
     bool isOpen() const noexcept override { return engine_.isOpen(); }
@@ -383,8 +383,14 @@ public:
         engine_.setConnectHandler(std::move(handler));
     }
     void clearConnectHandler() noexcept override { engine_.clearConnectHandler(); }
-    void setDisconnectHandler(DisconnectHandler handler) override { engine_.setDisconnectHandler(std::move(handler)); }
+    void setDisconnectHandler(DisconnectHandler handler) override {
+        engine_.setDisconnectHandler(std::move(handler));
+    }
     void clearDisconnectHandler() noexcept override { engine_.clearDisconnectHandler(); }
+    void setSessionHandler(SessionHandler handler) override {
+        engine_.setSessionHandler(std::move(handler));
+    }
+    void clearSessionHandler() noexcept override { engine_.clearSessionHandler(); }
     void setDispatchHook(DispatchHook hook) override { engine_.setDispatchHook(std::move(hook)); }
     void clearDispatchHook() noexcept override { engine_.clearDispatchHook(); }
     int dispatchCallbacks(int timeoutMs, std::string& error) override {
@@ -402,12 +408,29 @@ protected:
     CoreEngine engine_;
 };
 
-class TcpClientImpl final : public LinkBase<ITcpClient> {
+// -----------------------------------------------------------------------------
+// 四种内置链路：每个只声明两件事 —— "我的键怎么解析"（open / params）与
+// "我具备哪些能力"（额外继承哪个能力接口）。通用动作全部来自 LinkBase，
+// 发送面全部来自能力接口，整条链路上没有一个 switch。
+//
+// 新增一种链路时照抄任意一个类的骨架即可，本文件其他部分不需要动。
+// -----------------------------------------------------------------------------
+
+/// TCP 主动连接：ILink + 单播发送。
+class TcpClientImpl final : public LinkBase, public ISender {
 public:
-    bool open(const TcpClientConfig& config, std::string& error) override {
+    const char* typeId() const noexcept override { return linkKindName(LinkKind::TcpClient); }
+
+    bool open(const LinkParams& in, std::string& error) override {
+        TcpClientConfig config;
+        if (!parseConfig(in.toText(), config, error)) {
+            return false;
+        }
         return engine_.open(qtc::toCore(config), error);
     }
-    TcpClientConfig config() const override { return engine_.tcpClientConfig(); }
+
+    LinkParams params() const override { return toParams(engine_.tcpClientConfig()); }
+
     bool send(const std::uint8_t* data, std::size_t size, std::string& error) override {
         return engine_.send(data, size, error);
     }
@@ -421,22 +444,24 @@ public:
     bool sendSync(const std::string& text, int timeoutMs, std::string& error) override {
         return engine_.sendSync(text, timeoutMs, error);
     }
-
-    TcpClientImpl() = default;
-    ~TcpClientImpl() noexcept override = default;
 };
 
-class TcpServerImpl final : public LinkBase<ITcpServer> {
+/// TCP 监听（多会话）：ILink + 会话定向发送 + 广播。
+/// 没有 ISender —— 服务端有多个对端，"整条链路单播"没有语义。
+class TcpServerImpl final : public LinkBase, public ISessionSender, public IBroadcaster {
 public:
-    void setSessionHandler(SessionHandler handler) override {
-        engine_.setSessionHandler(std::move(handler));
-    }
-    void clearSessionHandler() noexcept override { engine_.clearSessionHandler(); }
+    const char* typeId() const noexcept override { return linkKindName(LinkKind::TcpServer); }
 
-    bool open(const TcpServerConfig& config, std::string& error) override {
+    bool open(const LinkParams& in, std::string& error) override {
+        TcpServerConfig config;
+        if (!parseConfig(in.toText(), config, error)) {
+            return false;
+        }
         return engine_.open(qtc::toCore(config), error);
     }
-    TcpServerConfig config() const override { return engine_.tcpServerConfig(); }
+
+    LinkParams params() const override { return toParams(engine_.tcpServerConfig()); }
+
     bool sendToSession(std::uint32_t connectionId, const std::uint8_t* data,
                        std::size_t size, std::string& error) override {
         return engine_.sendToSession(connectionId, data, size, error);
@@ -466,17 +491,23 @@ public:
                    std::string& error) override {
         return engine_.sendToAll(text, queued, error);
     }
-
-    TcpServerImpl() = default;
-    ~TcpServerImpl() noexcept override = default;
 };
 
-class UdpImpl final : public LinkBase<IUdp> {
+/// UDP：ILink + 单播发送 + 定向端点发送。
+class UdpImpl final : public LinkBase, public ISender, public IEndpointSender {
 public:
-    bool open(const UdpConfig& config, std::string& error) override {
+    const char* typeId() const noexcept override { return linkKindName(LinkKind::Udp); }
+
+    bool open(const LinkParams& in, std::string& error) override {
+        UdpConfig config;
+        if (!parseConfig(in.toText(), config, error)) {
+            return false;
+        }
         return engine_.open(qtc::toCore(config), error);
     }
-    UdpConfig config() const override { return engine_.udpConfig(); }
+
+    LinkParams params() const override { return toParams(engine_.udpConfig()); }
+
     bool send(const std::uint8_t* data, std::size_t size, std::string& error) override {
         return engine_.send(data, size, error);
     }
@@ -510,17 +541,23 @@ public:
                                           reinterpret_cast<const std::uint8_t*>(text.data()),
                                           text.size(), timeoutMs, written, error);
     }
-
-    UdpImpl() = default;
-    ~UdpImpl() noexcept override = default;
 };
 
-class SerialImpl final : public LinkBase<ISerial> {
+/// 串口：ILink + 单播发送。
+class SerialImpl final : public LinkBase, public ISender {
 public:
-    bool open(const SerialConfig& config, std::string& error) override {
+    const char* typeId() const noexcept override { return linkKindName(LinkKind::Serial); }
+
+    bool open(const LinkParams& in, std::string& error) override {
+        SerialConfig config;
+        if (!parseConfig(in.toText(), config, error)) {
+            return false;
+        }
         return engine_.open(qtc::toCore(config), error);
     }
-    SerialConfig config() const override { return engine_.serialConfig(); }
+
+    LinkParams params() const override { return toParams(engine_.serialConfig()); }
+
     bool send(const std::uint8_t* data, std::size_t size, std::string& error) override {
         return engine_.send(data, size, error);
     }
@@ -534,29 +571,20 @@ public:
     bool sendSync(const std::string& text, int timeoutMs, std::string& error) override {
         return engine_.sendSync(text, timeoutMs, error);
     }
-
-    SerialImpl() = default;
-    ~SerialImpl() noexcept override = default;
 };
 
-}
+} // namespace detail
 
-ILink::~ILink() noexcept = default;
+// -----------------------------------------------------------------------------
+// 各传输类型自注册。
+// 必须与实现类同处一个 .cpp：obj 只要参与链接，其静态初始化器就不会被丢弃，
+// 因此不需要任何集中清单、也不需要 C 导出符号（那是跨 DLL 才需要的）。
+// 新增传输类型：新建 XxxImpl.cpp，写完实现后按同样写法加一行即可。
+// -----------------------------------------------------------------------------
 
-std::unique_ptr<ITcpClient> ITcpClient::create() {
-    return std::unique_ptr<ITcpClient>(new detail::TcpClientImpl());
-}
+QTC_REGISTER_LINK(detail::TcpClientImpl, "tcp-client", "TCP 客户端")
+QTC_REGISTER_LINK(detail::TcpServerImpl, "tcp-server", "TCP 服务端")
+QTC_REGISTER_LINK(detail::UdpImpl,       "udp",        "UDP")
+QTC_REGISTER_LINK(detail::SerialImpl,    "serial",     "串口")
 
-std::unique_ptr<ITcpServer> ITcpServer::create() {
-    return std::unique_ptr<ITcpServer>(new detail::TcpServerImpl());
-}
-
-std::unique_ptr<IUdp> IUdp::create() {
-    return std::unique_ptr<IUdp>(new detail::UdpImpl());
-}
-
-std::unique_ptr<ISerial> ISerial::create() {
-    return std::unique_ptr<ISerial>(new detail::SerialImpl());
-}
-
-}
+} // namespace comm

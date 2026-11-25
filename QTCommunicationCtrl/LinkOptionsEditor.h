@@ -30,34 +30,70 @@ class LinkOptionsEditor;
 class QTCOMMUNICATIONCTRL_API LinkOptionsEditor : public QGroupBox {
     Q_OBJECT
 public:
+    /// @brief 构造公共选项区（名称 / 分帧 / 重连 / 队列四块）。
+    /// @param parent 交给 Qt 的父对象，可为 nullptr。
     explicit LinkOptionsEditor(QWidget* parent = nullptr);
     ~LinkOptionsEditor() override;
 
-    /// 把整份公共选项刷进控件（不会发出 edited）
+    /**
+     * @brief 把整份公共选项刷进控件。
+     *
+     * @param value 源选项，调用方拥有，函数只读。
+     * @note 不发出 edited()（内部挡信号），因此不会与用户改动混淆。
+     */
     void setValue(const comm::LinkOptions& value);
 
-    /// 从控件读整份公共选项
+    /**
+     * @brief 从控件读回整份公共选项。
+     *
+     * @return 完整的一份 LinkOptions（名称 / 分帧 / 重连 / 队列）；即使整块被
+     *         setOptionsVisible(false) 隐藏，返回的也是当前值而不是默认值。未校验。
+     */
     comm::LinkOptions value() const;
 
-    /// 只允许查看不允许编辑
+    /**
+     * @brief 切换只读模式。
+     * @param editable true = 可编辑；false = 全部子控件置灰（值仍可读取）。
+     */
     void setEditable(bool editable);
+
+    /**
+     * @brief 当前是否可编辑。
+     * @retval true  可编辑。
+     * @retval false 只读。
+     */
     bool isEditable() const;
 
-    /// 整块是否露出（默认 true）。隐藏后值仍在，value() 照样吐出。
+    /**
+     * @brief 整块是否露出。
+     *
+     * 隐藏只是 `setVisible(false)`：**值照常往返**，setValue/value 都不受影响。
+     *
+     * @param visible true = 显示（默认）；false = 隐藏但保留数据。
+     */
     void setOptionsVisible(bool visible);
 
-    /// 分帧对某些传输不生效（UDP 一个报文即一帧）：置灰 FrameEditor 并给出提示。
-    /// @param hint 非空 → 置灰 + 显示提示；空 → 恢复可用 + 隐藏提示。
-    /// 只置灰、不删控件：隐藏/禁用是安全的，删掉会让 value() 只能吐默认值。
+    /**
+     * @brief 声明"分帧对本传输不生效"（UDP 一个报文即一帧）。
+     *
+     * 只置灰 FrameEditor 并给出提示，**不删控件**——删了会让 value() 只能吐默认值。
+     *
+     * @param hint 非空 → 置灰并显示该提示文本；空 → 恢复可用并隐藏提示。
+     */
     void setFrameInactive(const QString& hint);
 
-    /// 自动重连对无连接语义的传输（UDP）不适用：置灰 ReconnectEditor 并用工具提示说明。
-    /// 只置灰不删控件（与 setFrameInactive 同理，保证 value() 仍能吐出原值）。
-    /// @param hint 非空 → 置灰；空 → 恢复可用。
+    /**
+     * @brief 声明"自动重连对本传输不适用"（UDP 无连接语义，不存在断开事件）。
+     *
+     * 只置灰 ReconnectEditor 并用工具提示说明，不删控件（与 setFrameInactive 同理，
+     * 保证 value() 仍能吐出原值）。
+     *
+     * @param hint 非空 → 置灰并显示该说明；空 → 恢复可用。
+     */
     void setReconnectInactive(const QString& hint);
 
 signals:
-    /// 任意一项被用户改动后发出
+    /// @brief 任意一项被用户改动后发出（setValue 触发的程序赋值不发）。
     void edited();
 
 private:

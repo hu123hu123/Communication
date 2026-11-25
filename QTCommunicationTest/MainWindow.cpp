@@ -107,34 +107,6 @@ QByteArray parseHex(const QString& text) {
     return QByteArray::fromHex(cleaned.toLatin1());
 }
 
-/// 对 LinkSlot 读一个值：monostate（尚未建链）或空指针时返回 T{}。
-template <typename T, typename Fn>
-T readLink(const LinkSlot& any, Fn&& fn) {
-    T result{};
-    std::visit([&](const auto& link) {
-        using Link = std::decay_t<decltype(link)>;
-        if constexpr (!std::is_same_v<Link, std::monostate>) {
-            if (link) {
-                result = fn(link.get());
-            }
-        }
-    }, any);
-    return result;
-}
-
-/// 对 LinkSlot 做一件事：monostate 或空指针时什么也不做。
-template <typename Fn>
-void visitLink(LinkSlot& any, Fn&& fn) {
-    std::visit([&](auto& link) {
-        using Link = std::decay_t<decltype(link)>;
-        if constexpr (!std::is_same_v<Link, std::monostate>) {
-            if (link) {
-                fn(link.get());
-            }
-        }
-    }, any);
-}
-
 }
 
 MainWindow::MainWindow(QWidget* parent)
@@ -154,7 +126,6 @@ MainWindow::MainWindow(QWidget* parent)
     connect(ui->tcpServerEditor, &TcpServerEditor::edited, this, [this] { onRefreshStatus(); });
     connect(ui->udpEditor, &UdpEditor::edited, this, [this] { onRefreshStatus(); });
     connect(ui->serialEditor, &SerialEditor::edited, this, [this] { onRefreshStatus(); });
-
     comm::TcpClientConfig preset;
     preset.options.name = "gui";
     preset.remoteHost = "127.0.0.1";
@@ -173,15 +144,13 @@ MainWindow::MainWindow(QWidget* parent)
 }
 
 MainWindow::~MainWindow() {
-    visitLink(m_link, [](auto* link) {
-        link->clearDataHandler();
-        link->clearConnectHandler();
-        if constexpr (std::is_same_v<std::decay_t<decltype(*link)>, comm::ITcpServer>) {
-            link->clearSessionHandler();
-        }
-        link->clearDisconnectHandler();
-    });
-    visitLink(m_link, [](auto* link) { link->close(); });
+    if (m_link) {
+        m_link->clearDataHandler();
+        m_link->clearConnectHandler();
+        m_link->clearSessionHandler();
+        m_link->clearDisconnectHandler();
+        m_link->close();
+    }
     if (m_loopback) {
         m_loopback->stop();
         m_loopback.reset();
@@ -189,26 +158,22 @@ MainWindow::~MainWindow() {
     delete ui;
 }
 
-template <typename Interface, typename Config>
-bool MainWindow::openTyped(const Config& config, std::string& error) {
-    using Ptr = std::unique_ptr<Interface>;
-    if (!std::holds_alternative<Ptr>(m_link)) {
-        m_link = Ptr{};
+template <typename Config>
+bool MainWindow::openTyped(const char* typeId, const Config& config, std::string& error) {
+    m_link.reset();
+    m_link = comm::LinkFactory::create(typeId, error);
+    if (!m_link) {
+        return false;
     }
-    auto& slot = std::get<Ptr>(m_link);
-    slot.reset();
-
-    slot = Interface::create();
-    Interface* link = slot.get();
+    comm::ILink* link = m_link.get();
 
     link->setDispatchHook([this](std::function<void()> task) {
         QMetaObject::invokeMethod(this, std::move(task), Qt::QueuedConnection);
     });
-    if constexpr (std::is_same_v<Interface, comm::ITcpServer>) {
-        link->setSessionHandler([this](const comm::Endpoint& peer) {
-            handleSessionAccepted(peer);
-        });
-    }
+    // 所有链路都接受 setSessionHandler（默认空实现），只有服务端会真的触发。
+    link->setSessionHandler([this](const comm::Endpoint& peer) {
+        handleSessionAccepted(peer);
+    });
     link->setConnectHandler([this](const comm::Endpoint& local) {
         handleConnected(local);
     });
@@ -219,7 +184,7 @@ bool MainWindow::openTyped(const Config& config, std::string& error) {
     link->setDataHandler([this](const comm::Endpoint&, const std::uint8_t* payload,
                                 std::size_t size) { handleData(payload, size); });
 
-    return link->open(config, error);
+    return link->open(comm::toParams(config), error);
 }
 
 comm::LinkKind MainWindow::currentKind() const {
@@ -265,10 +230,8 @@ void MainWindow::updateStats() {
     if (!m_connected) {
         return;
     }
-    const comm::LinkStats stats =
-        readLink<comm::LinkStats>(m_link, [](auto* link) { return link->stats(); });
-    const std::size_t pending =
-        readLink<std::size_t>(m_link, [](auto* link) { return link->pendingSendBytes(); });
+    const comm::LinkStats stats = m_link ? m_link->stats() : comm::LinkStats{};
+    const std::size_t pending = m_link ? m_link->pendingSendBytes() : 0;
     ui->statsLabel->setText(QStringLiteral("发送 %1 字节 · 接收 %2 字节 · 帧 %3 · 待发 %4 字节 · 错误 发送%5/接收%6")
                                 .arg(static_cast<qulonglong>(stats.bytesSent))
                                 .arg(static_cast<qulonglong>(stats.bytesReceived))
@@ -323,16 +286,16 @@ void MainWindow::onConnect() {
     bool ok = false;
     switch (kind) {
     case comm::LinkKind::TcpClient:
-        ok = openTyped<comm::ITcpClient>(ui->tcpClientEditor->value(), error);
+        ok = openTyped("tcp-client", ui->tcpClientEditor->value(), error);
         break;
     case comm::LinkKind::TcpServer:
-        ok = openTyped<comm::ITcpServer>(ui->tcpServerEditor->value(), error);
+        ok = openTyped("tcp-server", ui->tcpServerEditor->value(), error);
         break;
     case comm::LinkKind::Udp:
-        ok = openTyped<comm::IUdp>(ui->udpEditor->value(), error);
+        ok = openTyped("udp", ui->udpEditor->value(), error);
         break;
     case comm::LinkKind::Serial:
-        ok = openTyped<comm::ISerial>(ui->serialEditor->value(), error);
+        ok = openTyped("serial", ui->serialEditor->value(), error);
         break;
     }
 
@@ -353,7 +316,10 @@ void MainWindow::onDisconnect() {
     if (!m_connected) {
         return;
     }
-    visitLink(m_link, [](auto* link) { link->close(); });
+    if (m_link) {
+        m_link->close();
+    }
+    m_link.reset();
     m_linkLost = false;
     setBusy(false);
     ui->statusLabel->setText(QStringLiteral("未连接"));
@@ -401,46 +367,42 @@ void MainWindow::onSend() {
 
     switch (m_kind) {
     case comm::LinkKind::Udp: {
-        auto* link = std::get_if<std::unique_ptr<comm::IUdp>>(&m_link);
-        if (link == nullptr || *link == nullptr) {
+        if (!m_link) {
             error = "NotOpen: 链路尚未 open()";
             break;
         }
-        const comm::UdpConfig config = (*link)->config();
+        const comm::UdpConfig config = comm::paramsAs<comm::UdpConfig>(m_link->params());
         if (config.peerPort != 0) {
             comm::Endpoint target;
             target.address = config.peerHost;
             target.port = config.peerPort;
-            ok = (*link)->sendToEndpoint(target, bytes, size, error);
+            auto* endpointSender = m_link->as<comm::IEndpointSender>();
+            ok = endpointSender != nullptr
+                 && endpointSender->sendToEndpoint(target, bytes, size, error);
         } else {
-            ok = (*link)->send(bytes, size, error);
+            auto* sender = m_link->as<comm::ISender>();
+            ok = sender != nullptr && sender->send(bytes, size, error);
         }
         break;
     }
     case comm::LinkKind::TcpClient:
-        if (auto* link = std::get_if<std::unique_ptr<comm::ITcpClient>>(&m_link);
-            link != nullptr && *link != nullptr) {
-            ok = (*link)->send(bytes, size, error);
+    case comm::LinkKind::Serial: {
+        auto* sender = m_link ? m_link->as<comm::ISender>() : nullptr;
+        if (sender != nullptr) {
+            ok = sender->send(bytes, size, error);
         } else {
             error = "NotOpen: 链路尚未 open()";
         }
         break;
-    case comm::LinkKind::Serial:
-        if (auto* link = std::get_if<std::unique_ptr<comm::ISerial>>(&m_link);
-            link != nullptr && *link != nullptr) {
-            ok = (*link)->send(bytes, size, error);
-        } else {
-            error = "NotOpen: 链路尚未 open()";
-        }
-        break;
+    }
     case comm::LinkKind::TcpServer: {
-        auto* link = std::get_if<std::unique_ptr<comm::ITcpServer>>(&m_link);
-        if (link == nullptr || *link == nullptr) {
+        auto* broadcaster = m_link ? m_link->as<comm::IBroadcaster>() : nullptr;
+        if (broadcaster == nullptr) {
             error = "NotOpen: 链路尚未 open()";
             break;
         }
         std::size_t queued = 0;
-        ok = (*link)->sendToAll(bytes, size, queued, error);
+        ok = broadcaster->sendToAll(bytes, size, queued, error);
         if (ok) {
             appendLog(QStringLiteral("广播给 %1 个会话").arg(queued));
         }

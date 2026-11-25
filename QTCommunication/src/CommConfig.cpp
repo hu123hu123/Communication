@@ -72,7 +72,9 @@ bool parseHostPort(const std::string& text, std::string& host, std::uint16_t& po
         return true;
     }
     long value = 0;
-    if (!toInt(portText, value) || value <= 0 || value > 65535) {
+    // port = 0 合法：含义是"由系统分配"（TcpServerConfig::bindPort / UdpConfig::bindPort 的默认值），
+    // 因此不能用 value <= 0 判错，否则 toParams() 生成的 "host:0" 会被自己拒掉。
+    if (!toInt(portText, value) || value < 0 || value > 65535) {
         return false;
     }
     port = static_cast<std::uint16_t>(value);
@@ -243,6 +245,21 @@ KeyResult applyCommonKey(const Entry& entry, LinkOptions& options, std::string& 
         }
         return KeyResult::Handled;
     }
+    if (entry.key == "delimiter") {
+        if (!toInt(entry.value, number) || number < 0 || number > 255) {
+            error = "delimiter 非法： " + entry.value;
+            return KeyResult::Failed;
+        }
+        options.frame.delimiter = static_cast<std::uint8_t>(number);
+        return KeyResult::Handled;
+    }
+    if (entry.key == "len-header") {
+        if (!toBool(entry.value, options.frame.lengthIncludesHeader)) {
+            error = "len-header 非法： " + entry.value;
+            return KeyResult::Failed;
+        }
+        return KeyResult::Handled;
+    }
     return KeyResult::Unknown;
 }
 
@@ -282,6 +299,14 @@ KeyResult applyTcpClientKey(const Entry& entry, TcpClientConfig& config, std::st
             error = "keepalive 非法： " + entry.value;
             return KeyResult::Failed;
         }
+        return KeyResult::Handled;
+    }
+    if (entry.key == "keepalive-idle") {
+        if (!toInt(entry.value, number) || number < 0) {
+            error = "keepalive-idle 非法： " + entry.value;
+            return KeyResult::Failed;
+        }
+        config.keepAliveIdleMs = static_cast<int>(number);
         return KeyResult::Handled;
     }
     return KeyResult::Unknown;
@@ -597,6 +622,270 @@ bool parseLinkKind(const std::string& text, LinkKind& out, std::string& error) {
     }
     error = "缺少 kind 项";
     return false;
+}
+
+// -----------------------------------------------------------------------------
+// 强类型配置 ⇄ 键值参数（4.0.0）
+//
+// 键名与上方 applyXxxKey 认的键**完全一致**，因此 toParams() 的结果可以直接喂给
+// ILink::open()（内部就是 parseConfig）与 parseConfig()（工程文件加载）。
+// fromParams() 是纯映射：缺失键取默认、未知键忽略、不做校验 —— 需要校验请再调
+// validateConfig()。
+// -----------------------------------------------------------------------------
+
+namespace {
+
+/// FrameConfig::Mode → 文本（与 parseFrame 认的写法一致）。
+std::string frameModeText(const FrameConfig& frame) {
+    switch (frame.mode) {
+    case FrameConfig::Mode::Raw:
+        return "raw";
+    case FrameConfig::Mode::LengthPrefix:
+        if (frame.lengthFieldBytes == 1) {
+            return "len1";
+        }
+        if (frame.lengthFieldBytes == 2) {
+            return "len2";
+        }
+        return "len4";
+    case FrameConfig::Mode::Delimiter:
+        return "delim";
+    }
+    return "raw";
+}
+
+std::string overflowText(LinkOptions::Overflow overflow) {
+    switch (overflow) {
+    case LinkOptions::Overflow::DropOldest: return "dropoldest";
+    case LinkOptions::Overflow::DropNewest: return "dropnewest";
+    case LinkOptions::Overflow::CloseLink:  return "closelink";
+    }
+    return "dropoldest";
+}
+
+std::string parityText(SerialConfig::Parity parity) {
+    switch (parity) {
+    case SerialConfig::Parity::None:  return "none";
+    case SerialConfig::Parity::Odd:   return "odd";
+    case SerialConfig::Parity::Even:  return "even";
+    case SerialConfig::Parity::Mark:  return "mark";
+    case SerialConfig::Parity::Space: return "space";
+    }
+    return "none";
+}
+
+std::string stopBitsText(SerialConfig::StopBits stopBits) {
+    switch (stopBits) {
+    case SerialConfig::StopBits::One:          return "1";
+    case SerialConfig::StopBits::OnePointFive: return "1.5";
+    case SerialConfig::StopBits::Two:          return "2";
+    }
+    return "1";
+}
+
+std::string flowText(SerialConfig::Flow flow) {
+    switch (flow) {
+    case SerialConfig::Flow::None:    return "none";
+    case SerialConfig::Flow::RtsCts:  return "rtscts";
+    case SerialConfig::Flow::XonXoff: return "xonxoff";
+    }
+    return "none";
+}
+
+std::string hostPortText(const std::string& host, std::uint16_t port) {
+    if (host.empty()) {
+        return std::string();
+    }
+    return host + ":" + std::to_string(port);
+}
+
+/// 公共选项 → 键（四种传输共用这一份，保证往返一致）。
+void appendCommonParams(const LinkOptions& options, LinkParams& out) {
+    out.set("name", options.name);
+    out.set("frame", frameModeText(options.frame));
+    out.setSize("maxframe", options.frame.maxFrameBytes);
+    out.setInt("delimiter", static_cast<int>(options.frame.delimiter));
+    out.setBool("len-header", options.frame.lengthIncludesHeader);
+    out.setBool("reconnect", options.reconnect.enabled);
+    out.setInt("reconnect-interval", options.reconnect.intervalMs);
+    out.setInt("reconnect-max-interval", options.reconnect.maxIntervalMs);
+    out.setInt("reconnect-attempts", options.reconnect.maxAttempts);
+    out.setSize("maxpending", options.maxPendingFrames);
+    out.set("overflow", overflowText(options.overflow));
+}
+
+/// 键 → 公共选项（缺失的键保留传入值，未知键忽略）。
+void applyCommonParams(const LinkParams& in, LinkOptions& options) {
+    if (in.has("name")) {
+        options.name = in.get("name");
+    }
+    if (in.has("frame")) {
+        FrameConfig parsed;
+        if (parseFrame(in.get("frame"), parsed)) {
+            options.frame.mode = parsed.mode;
+            options.frame.lengthFieldBytes = parsed.lengthFieldBytes;
+        }
+    }
+    options.frame.maxFrameBytes = in.getSize("maxframe", options.frame.maxFrameBytes);
+    options.frame.delimiter = static_cast<std::uint8_t>(
+        in.getInt("delimiter", static_cast<int>(options.frame.delimiter)));
+    options.frame.lengthIncludesHeader =
+        in.getBool("len-header", options.frame.lengthIncludesHeader);
+    options.reconnect.enabled = in.getBool("reconnect", options.reconnect.enabled);
+    options.reconnect.intervalMs = in.getInt("reconnect-interval", options.reconnect.intervalMs);
+    options.reconnect.maxIntervalMs =
+        in.getInt("reconnect-max-interval", options.reconnect.maxIntervalMs);
+    options.reconnect.maxAttempts =
+        in.getInt("reconnect-attempts", options.reconnect.maxAttempts);
+    options.maxPendingFrames = in.getSize("maxpending", options.maxPendingFrames);
+    if (in.has("overflow")) {
+        const std::string mode = lower(in.get("overflow"));
+        if (mode == "dropnewest") {
+            options.overflow = LinkOptions::Overflow::DropNewest;
+        } else if (mode == "closelink") {
+            options.overflow = LinkOptions::Overflow::CloseLink;
+        } else if (mode == "dropoldest") {
+            options.overflow = LinkOptions::Overflow::DropOldest;
+        }
+    }
+}
+
+} // namespace
+
+LinkParams toParams(const TcpClientConfig& config) {
+    LinkParams out;
+    out.set("kind", linkKindName(LinkKind::TcpClient));
+    out.set("remote", hostPortText(config.remoteHost, config.remotePort));
+    out.set("local", hostPortText(config.localHost, config.localPort));
+    out.setInt("timeout", config.connectTimeoutMs);
+    out.setBool("nodelay", config.tcpNoDelay);
+    out.setBool("keepalive", config.keepAlive);
+    out.setInt("keepalive-idle", config.keepAliveIdleMs);
+    appendCommonParams(config.options, out);
+    return out;
+}
+
+LinkParams toParams(const TcpServerConfig& config) {
+    LinkParams out;
+    out.set("kind", linkKindName(LinkKind::TcpServer));
+    out.set("bind", hostPortText(config.bindHost, config.bindPort));
+    out.setInt("backlog", config.backlog);
+    out.setInt("maxsessions", config.maxSessions);
+    appendCommonParams(config.options, out);
+    return out;
+}
+
+LinkParams toParams(const UdpConfig& config) {
+    LinkParams out;
+    out.set("kind", linkKindName(LinkKind::Udp));
+    out.set("bind", hostPortText(config.bindHost, config.bindPort));
+    out.set("peer", hostPortText(config.peerHost, config.peerPort));
+    out.setBool("broadcast", config.enableBroadcast);
+    out.setSize("maxdatagram", config.maxDatagram);
+    appendCommonParams(config.options, out);
+    return out;
+}
+
+LinkParams toParams(const SerialConfig& config) {
+    LinkParams out;
+    out.set("kind", linkKindName(LinkKind::Serial));
+    out.set("port", config.portName);
+    out.setInt("baud", static_cast<int>(config.baudRate));
+    out.setInt("databits", static_cast<int>(config.dataBits));
+    out.set("parity", parityText(config.parity));
+    out.set("stopbits", stopBitsText(config.stopBits));
+    out.set("flow", flowText(config.flow));
+    appendCommonParams(config.options, out);
+    return out;
+}
+
+void fromParams(const LinkParams& in, TcpClientConfig& out) {
+    out = TcpClientConfig{};
+    applyCommonParams(in, out.options);
+    if (in.has("remote")) {
+        (void)parseHostPort(in.get("remote"), out.remoteHost, out.remotePort);
+    }
+    if (in.has("local")) {
+        (void)parseHostPort(in.get("local"), out.localHost, out.localPort);
+    }
+    out.connectTimeoutMs = in.getInt("timeout", out.connectTimeoutMs);
+    out.tcpNoDelay = in.getBool("nodelay", out.tcpNoDelay);
+    out.keepAlive = in.getBool("keepalive", out.keepAlive);
+    out.keepAliveIdleMs = in.getInt("keepalive-idle", out.keepAliveIdleMs);
+}
+
+void fromParams(const LinkParams& in, TcpServerConfig& out) {
+    out = TcpServerConfig{};
+    applyCommonParams(in, out.options);
+    if (in.has("bind")) {
+        (void)parseHostPort(in.get("bind"), out.bindHost, out.bindPort);
+    }
+    out.backlog = in.getInt("backlog", out.backlog);
+    out.maxSessions = in.getInt("maxsessions", out.maxSessions);
+}
+
+void fromParams(const LinkParams& in, UdpConfig& out) {
+    out = UdpConfig{};
+    applyCommonParams(in, out.options);
+    const std::string bindKey = in.has("bind") ? "bind" : "udp-bind";
+    if (in.has(bindKey)) {
+        (void)parseHostPort(in.get(bindKey), out.bindHost, out.bindPort);
+    }
+    if (in.has("peer")) {
+        (void)parseHostPort(in.get("peer"), out.peerHost, out.peerPort);
+    }
+    out.enableBroadcast = in.getBool("broadcast", out.enableBroadcast);
+    out.maxDatagram = in.getSize("maxdatagram", out.maxDatagram);
+}
+
+void fromParams(const LinkParams& in, SerialConfig& out) {
+    out = SerialConfig{};
+    applyCommonParams(in, out.options);
+    if (in.has("port")) {
+        out.portName = in.get("port");
+    }
+    const int baud = in.getInt("baud", static_cast<int>(out.baudRate));
+    if (baud > 0) {
+        out.baudRate = static_cast<std::uint32_t>(baud);
+    }
+    const int dataBits = in.getInt("databits", static_cast<int>(out.dataBits));
+    if (dataBits >= 5 && dataBits <= 8) {
+        out.dataBits = static_cast<std::uint8_t>(dataBits);
+    }
+    if (in.has("parity")) {
+        const std::string mode = lower(in.get("parity"));
+        if (mode == "none") {
+            out.parity = SerialConfig::Parity::None;
+        } else if (mode == "odd") {
+            out.parity = SerialConfig::Parity::Odd;
+        } else if (mode == "even") {
+            out.parity = SerialConfig::Parity::Even;
+        } else if (mode == "mark") {
+            out.parity = SerialConfig::Parity::Mark;
+        } else if (mode == "space") {
+            out.parity = SerialConfig::Parity::Space;
+        }
+    }
+    if (in.has("stopbits")) {
+        const std::string mode = lower(in.get("stopbits"));
+        if (mode == "1") {
+            out.stopBits = SerialConfig::StopBits::One;
+        } else if (mode == "1.5") {
+            out.stopBits = SerialConfig::StopBits::OnePointFive;
+        } else if (mode == "2") {
+            out.stopBits = SerialConfig::StopBits::Two;
+        }
+    }
+    if (in.has("flow")) {
+        const std::string mode = lower(in.get("flow"));
+        if (mode == "none") {
+            out.flow = SerialConfig::Flow::None;
+        } else if (mode == "rtscts") {
+            out.flow = SerialConfig::Flow::RtsCts;
+        } else if (mode == "xonxoff") {
+            out.flow = SerialConfig::Flow::XonXoff;
+        }
+    }
 }
 
 }
